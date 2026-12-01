@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import httpx
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -17,14 +18,34 @@ class Settings(BaseSettings):
 
     bank_base_url: str = Field(default="http://127.0.0.1:8000", min_length=1)
     bank_jwt_token: SecretStr = Field(default=SecretStr("dev-token"))
-    bank_timeout: float = Field(default=5.0, gt=0)
+    bank_timeout: float = Field(default=5.0, gt=0, allow_inf_nan=False)
 
     llm_base_url: str = Field(default="http://127.0.0.1:11434/v1", min_length=1)
     llm_api_key: SecretStr = Field(default=SecretStr("ollama"))
     llm_model: str = Field(default="qwen2.5:7b", min_length=1)
-    llm_timeout: float = Field(default=60.0, gt=0)
+    llm_timeout: float = Field(default=60.0, gt=0, allow_inf_nan=False)
 
     audit_log_path: Path = Path("logs/audit_log.jsonl")
+
+    @field_validator("bank_base_url", "llm_base_url")
+    @classmethod
+    def _check_http_url(cls, value: str) -> str:
+        stripped = value.strip()
+        try:
+            parsed = httpx.URL(stripped)
+        except httpx.InvalidURL as exc:
+            raise ValueError(f"некорректный URL: {exc}") from exc
+        if parsed.scheme not in ("http", "https") or not parsed.host:
+            raise ValueError("URL должен содержать схему http/https и хост")
+        return stripped
+
+    @field_validator("llm_model")
+    @classmethod
+    def _check_non_blank_str(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("значение не должно быть пустым")
+        return stripped
 
     @field_validator("bank_jwt_token", "llm_api_key")
     @classmethod

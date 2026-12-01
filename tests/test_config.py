@@ -34,14 +34,22 @@ def test_settings_reads_env_and_masks_secrets(monkeypatch: pytest.MonkeyPatch) -
     assert settings.llm_model == "qwen2.5:14b"
 
 
-def test_settings_rejects_blank_secret_and_non_positive_timeout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("BANK_JWT_TOKEN", "   ")
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"bank_jwt_token": "   "},
+        {"llm_api_key": ""},
+        {"bank_base_url": "   "},
+        {"bank_base_url": "example.com"},
+        {"llm_base_url": "   "},
+        {"llm_base_url": "ftp://localhost:11434/v1"},
+        {"llm_model": "   "},
+        {"bank_timeout": float("inf")},
+        {"bank_timeout": float("nan")},
+        {"llm_timeout": 0.0},
+        {"llm_timeout": float("inf")},
+    ],
+)
+def test_settings_rejects_invalid_values(overrides: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
-        Settings(_env_file=None)  # type: ignore[call-arg]
-
-    monkeypatch.setenv("BANK_JWT_TOKEN", "ok")
-    monkeypatch.setenv("LLM_TIMEOUT", "0")
-    with pytest.raises(ValidationError):
-        Settings(_env_file=None)  # type: ignore[call-arg]
+        Settings(_env_file=None, **overrides)  # type: ignore[arg-type]
