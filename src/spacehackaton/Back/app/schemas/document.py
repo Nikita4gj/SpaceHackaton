@@ -43,3 +43,11 @@ class DocumentAttributeUpdate(BaseModel):
 class DocumentUpdateRequest(BaseModel):
     isFavorite: bool | None = None
     attributes: list[DocumentAttributeUpdate]
+
+
+class DocumentSignRequest(BaseModel):
+    signerId: int
+    postClientSignerId: int | None = None
+    signType: str
+    signature: str
+    certificateSerial: str | None = None
