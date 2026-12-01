@@ -56,16 +56,24 @@ def get_client(
     return ClientResponse(
         Id=company.id,
         name=company.name,
-        branch=BranchOut(
-            id=company.branch.id,
-            bic=company.branch.bic,
-            nameBic=company.branch.name_bic,
+        branch=(
+            BranchOut(
+                id=company.branch.id,
+                bic=company.branch.bic,
+                nameBic=company.branch.name_bic,
+            )
+            if company.branch is not None
+            else None
         ),
         unp=company.unp,
-        type=CompanyTypeOut(
-            id=company.company_type.id,
-            nameShort=company.company_type.name_short,
-            description=company.company_type.description,
+        type=(
+            CompanyTypeOut(
+                id=company.company_type.id,
+                nameShort=company.company_type.name_short,
+                description=company.company_type.description,
+            )
+            if company.company_type is not None
+            else None
         ),
         lawAddress=AddressOut(
             address=company.address.address,

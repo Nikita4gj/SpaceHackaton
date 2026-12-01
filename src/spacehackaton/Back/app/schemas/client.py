@@ -30,9 +30,9 @@ class ClientResponse(BaseModel):
 
     id: int = Field(alias="Id")
     name: str
-    branch: BranchOut
+    branch: BranchOut | None = None
     unp: str
-    type: CompanyTypeOut
+    type: CompanyTypeOut | None = None
     lawAddress: AddressOut
     contacts: ContactsOut | None = None
     accounts: list[str]
