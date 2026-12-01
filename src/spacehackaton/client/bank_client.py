@@ -4,12 +4,14 @@
 документы (список, создание, заполнение, подписание).
 """
 
+import math
+import re
 import uuid
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Final, TypeVar
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from spacehackaton.client.exceptions import (
     BankApiException,
@@ -17,8 +19,9 @@ from spacehackaton.client.exceptions import (
     parse_api_error,
 )
 from spacehackaton.client.schemas import (
+    COUNTERPARTIES_ADAPTER,
+    DOCUMENTS_ADAPTER,
     AccountBalance,
-    BankApiError,
     ClientResponse,
     Counterparty,
     CreateDocumentRequest,
@@ -38,6 +41,8 @@ INVALID_RESPONSE_STATUS: Final = 502
 INVALID_REQUEST_STATUS: Final = 400
 CLIENT_ERROR_STATUS: Final = 500
 MAX_REPORTED_ERRORS: Final = 3
+MAX_DOCUMENTS_LIMIT: Final = 100
+IBAN_RE: Final = re.compile(r"^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$")
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
@@ -49,6 +54,28 @@ def create_bank_http_client(
 ) -> httpx.Client:
     """Создаёт httpx-клиент с авторизацией; закрывать нужно через ``with``."""
     try:
+        parsed = httpx.URL(base_url) if isinstance(base_url, str) else None
+    except httpx.InvalidURL as exc:
+        raise BankApiException.make(
+            CLIENT_ERROR_STATUS, "ClientError", f"Некорректная конфигурация HTTP-клиента: {exc}"
+        ) from exc
+
+    if parsed is None or parsed.scheme not in ("http", "https") or not parsed.host:
+        raise BankApiException.make(
+            CLIENT_ERROR_STATUS,
+            "ClientError",
+            "Некорректная конфигурация HTTP-клиента: base_url должен содержать http/https и хост",
+        )
+    if not isinstance(jwt_token, str) or not jwt_token.strip() or any(c in jwt_token for c in "\r\n"):
+        raise BankApiException.make(
+            CLIENT_ERROR_STATUS, "ClientError", "Некорректная конфигурация HTTP-клиента: некорректный jwt_token"
+        )
+    if _is_bad_timeout(timeout):
+        raise BankApiException.make(
+            CLIENT_ERROR_STATUS, "ClientError", "Некорректная конфигурация HTTP-клиента: timeout должен быть > 0"
+        )
+
+    try:
         return httpx.Client(
             base_url=base_url.rstrip("/"),
             timeout=timeout,
@@ -58,18 +85,15 @@ def create_bank_http_client(
             },
         )
     except (httpx.InvalidURL, ValueError) as exc:
-        raise BankApiException(
-            BankApiError(
-                status=CLIENT_ERROR_STATUS,
-                error="ClientError",
-                message=f"Некорректная конфигурация HTTP-клиента: {exc}",
-            )
+        raise BankApiException.make(
+            CLIENT_ERROR_STATUS, "ClientError", f"Некорректная конфигурация HTTP-клиента: {exc}"
         ) from exc
 
 
 class BankClient:
-    def __init__(self, http_client: httpx.Client) -> None:
+    def __init__(self, http_client: httpx.Client, *, owns_client: bool = True) -> None:
         self._http_client = http_client
+        self._owns_client = owns_client
 
     def __enter__(self) -> "BankClient":
         return self
@@ -78,17 +102,15 @@ class BankClient:
         self.close()
 
     def close(self) -> None:
-        self._http_client.close()
+        if self._owns_client:
+            self._http_client.close()
 
     # --- Эндпоинты: клиенты ------------------------------------------------
 
     def get_client(self, client_id: int) -> ClientResponse:
         """GET /api/v1/clients/{id} — регистрационные данные клиента."""
-        return self._request(
-            "GET",
-            f"/api/v1/clients/{client_id}",
-            response_model=ClientResponse
-        )
+        cid = _check_int(client_id, "client_id", minimum=1)
+        return self._request("GET", f"/api/v1/clients/{cid}", response_type=ClientResponse)
 
     # --- Эндпоинты: контрагенты --------------------------------------------
 
@@ -100,22 +122,27 @@ class BankClient:
         name: str | None = None,
     ) -> list[Counterparty]:
         """GET /api/v1/clients/{id}/counterparties — справочник контрагентов."""
+        cid = _check_int(client_id, "client_id", minimum=1)
+        params = _drop_none(
+            unp=_check_non_blank(unp, "unp"),
+            name=_check_non_blank(name, "name"),
+        )
         return self._request(
             "GET",
-            f"/api/v1/clients/{client_id}/counterparties",
-            params=_drop_none(unp=unp, name=name),
-            response_model=Counterparty,
-            as_list=True,
+            f"/api/v1/clients/{cid}/counterparties",
+            params=params,
+            response_type=COUNTERPARTIES_ADAPTER,
         )
 
     # --- Эндпоинты: баланс -------------------------------------------------
 
     def get_balance(self, account_number: str) -> AccountBalance:
         """GET /api/v1/accounts/{accountNumber}/balance — остаток на счёте."""
+        iban = _check_iban(account_number)
         return self._request(
             "GET",
-            f"/api/v1/accounts/{account_number}/balance",
-            response_model=AccountBalance,
+            f"/api/v1/accounts/{iban}/balance",
+            response_type=AccountBalance,
         )
 
     # --- Эндпоинты: документы ----------------------------------------------
@@ -133,20 +160,21 @@ class BankClient:
         offset: int | None = None,
     ) -> list[Document]:
         """GET /api/v1/clients/{id}/documents — документы клиента со статусами."""
+        cid = _check_int(client_id, "client_id", minimum=1)
+        params = _build_documents_params(
+            doc_type=doc_type,
+            status_id=status_id,
+            date_from=date_from,
+            date_to=date_to,
+            is_favorite=is_favorite,
+            limit=limit,
+            offset=offset,
+        )
         return self._request(
             "GET",
-            f"/api/v1/clients/{client_id}/documents",
-            params=_drop_none(
-                docType=doc_type,
-                statusId=status_id,
-                dateFrom=date_from.isoformat() if date_from else None,
-                dateTo=date_to.isoformat() if date_to else None,
-                isFavorite=is_favorite,
-                limit=limit,
-                offset=offset,
-            ),
-            response_model=Document,
-            as_list=True,
+            f"/api/v1/clients/{cid}/documents",
+            params=params,
+            response_type=DOCUMENTS_ADAPTER,
         )
 
     def create_document(
@@ -159,6 +187,7 @@ class BankClient:
         idempotency_key: str | None = None,
     ) -> CreatedDocument:
         """POST /api/v1/clients/{id}/documents — создание черновика."""
+        cid = _check_int(client_id, "client_id", minimum=1)
         request_body = _build(
             CreateDocumentRequest,
             doc_type=doc_type,
@@ -167,10 +196,10 @@ class BankClient:
         )
         return self._request(
             "POST",
-            f"/api/v1/clients/{client_id}/documents",
+            f"/api/v1/clients/{cid}/documents",
             json_body=_dump(request_body),
-            headers={"X-Idempotency-Key": idempotency_key or str(uuid.uuid4())},
-            response_model=CreatedDocument,
+            idempotency_key=_resolve_idempotency_key(idempotency_key),
+            response_type=CreatedDocument,
         )
 
     def update_document(
@@ -182,16 +211,14 @@ class BankClient:
         is_favorite: bool | None = None,
     ) -> Document:
         """PATCH /api/v1/clients/{id}/documents/{documentId} — заполнение реквизитов."""
-        request_body = _build(
-            UpdateDocumentRequest,
-            attributes=attributes,
-            is_favorite=is_favorite,
-        )
+        cid = _check_int(client_id, "client_id", minimum=1)
+        did = _check_int(document_id, "document_id", minimum=1)
+        request_body = _build(UpdateDocumentRequest, attributes=attributes, is_favorite=is_favorite)
         return self._request(
             "PATCH",
-            f"/api/v1/clients/{client_id}/documents/{document_id}",
+            f"/api/v1/clients/{cid}/documents/{did}",
             json_body=_dump(request_body),
-            response_model=Document,
+            response_type=Document,
         )
 
     def sign_document(
@@ -207,6 +234,8 @@ class BankClient:
         idempotency_key: str | None = None,
     ) -> Document:
         """POST /api/v1/clients/{id}/documents/{documentId}/sign — подпись и отправка."""
+        cid = _check_int(client_id, "client_id", minimum=1)
+        did = _check_int(document_id, "document_id", minimum=1)
         request_body = _build(
             SignDocumentRequest,
             signer_id=signer_id,
@@ -217,10 +246,10 @@ class BankClient:
         )
         return self._request(
             "POST",
-            f"/api/v1/clients/{client_id}/documents/{document_id}/sign",
+            f"/api/v1/clients/{cid}/documents/{did}/sign",
             json_body=_dump(request_body),
-            headers={"X-Idempotency-Key": idempotency_key or str(uuid.uuid4())},
-            response_model=Document,
+            idempotency_key=_resolve_idempotency_key(idempotency_key),
+            response_type=Document,
         )
 
     # --- Транспорт ---------------------------------------------------------
@@ -232,15 +261,39 @@ class BankClient:
         *,
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
-        headers: dict[str, str] | None = None,
-        response_model: type[BaseModel] | None = None,
-        as_list: bool = False,
+        idempotency_key: str | None = None,
+        response_type: type[BaseModel] | TypeAdapter[Any],
     ) -> Any:
         request_id = str(uuid.uuid4())
         request_headers = {"X-Request-ID": request_id}
-        if headers:
-            request_headers.update(headers)
+        if idempotency_key is not None:
+            request_headers["X-Idempotency-Key"] = idempotency_key
 
+        try:
+            return self._send_and_parse(
+                method,
+                path,
+                params=params,
+                json_body=json_body,
+                request_headers=request_headers,
+                request_id=request_id,
+                response_type=response_type,
+            )
+        except BankApiException as exc:
+            exc.idempotency_key = idempotency_key
+            raise
+
+    def _send_and_parse(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None,
+        json_body: dict[str, Any] | None,
+        request_headers: dict[str, str],
+        request_id: str,
+        response_type: type[BaseModel] | TypeAdapter[Any],
+    ) -> Any:
         try:
             response = self._http_client.request(
                 method,
@@ -251,54 +304,148 @@ class BankClient:
             )
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            raise BankApiException(
-                parse_api_error(exc.response, path), request_id
-            ) from exc
+            raise BankApiException(parse_api_error(exc.response, path), request_id) from exc
         except httpx.RequestError as exc:
             raise _transport_error(exc, path, request_id) from exc
-        except (httpx.InvalidURL, RuntimeError) as exc:
-            # InvalidURL не наследуется от httpx.HTTPError, а закрытый клиент
-            # бросает голый RuntimeError — оба обязаны стать BankApiException.
-            raise BankApiException(
-                BankApiError(
-                    status=CLIENT_ERROR_STATUS,
-                    error="ClientError",
-                    message=f"Клиент не смог выполнить запрос: {exc}",
-                    path=path,
-                ),
-                request_id,
+        except (httpx.InvalidURL, RuntimeError, ValueError) as exc:
+            # InvalidURL и ValueError (в т.ч. UnicodeEncodeError в заголовках)
+            # не наследуются от httpx.HTTPError, а закрытый клиент бросает RuntimeError.
+            raise BankApiException.make(
+                CLIENT_ERROR_STATUS,
+                "ClientError",
+                f"Клиент не смог выполнить запрос: {exc}",
+                path=path,
+                request_id=request_id,
             ) from exc
 
         if response.status_code == httpx.codes.NO_CONTENT or not response.content:
-            if response_model is None:
-                return None
-            raise BankResponseValidationError(
-                BankApiError(
-                    status=INVALID_RESPONSE_STATUS,
-                    error="InvalidResponse",
-                    message=f"Пустое тело ответа (HTTP {response.status_code}), ожидался JSON-объект",
-                    path=path,
-                ),
-                request_id,
+            raise BankResponseValidationError.make(
+                INVALID_RESPONSE_STATUS,
+                "InvalidResponse",
+                f"Пустое тело ответа (HTTP {response.status_code}), ожидался JSON",
+                path=path,
+                request_id=request_id,
             )
 
         try:
             payload = response.json()
         except ValueError as exc:
-            raise BankApiException(
-                BankApiError(
-                    status=INVALID_JSON_STATUS,
-                    error="InvalidJSON",
-                    message="Банковский API вернул некорректный JSON",
-                    path=path,
-                ),
-                request_id,
+            raise BankApiException.make(
+                INVALID_JSON_STATUS,
+                "InvalidJSON",
+                "Банковский API вернул некорректный JSON",
+                path=path,
+                request_id=request_id,
             ) from exc
 
-        if response_model is None:
-            return payload
+        return _validate(response_type, payload, path, request_id)
 
-        return _validate(response_model, payload, path, request_id, as_list=as_list)
+
+# --- Валидация параметров и сериализация -----------------------------------
+
+
+def _is_bad_timeout(timeout: object) -> bool:
+    return (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    )
+
+
+def _invalid_request(message: str) -> BankApiException:
+    return BankApiException.make(
+        INVALID_REQUEST_STATUS,
+        "InvalidRequest",
+        f"Некорректные параметры запроса, запрос не отправлялся: {message}",
+    )
+
+
+def _check_int(
+    value: Any,
+    name: str,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _invalid_request(f"{name} должен быть целым числом")
+    if minimum is not None and value < minimum:
+        raise _invalid_request(f"{name} должен быть >= {minimum}")
+    if maximum is not None and value > maximum:
+        raise _invalid_request(f"{name} должен быть <= {maximum}")
+    return value
+
+
+def _check_non_blank(value: Any, name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise _invalid_request(f"{name} должен быть непустой строкой")
+    return value
+
+
+def _check_iban(account_number: Any) -> str:
+    if not isinstance(account_number, str) or not IBAN_RE.fullmatch(account_number):
+        raise _invalid_request("account_number должен быть корректным IBAN (15–34 символа, без пробелов)")
+    return account_number
+
+
+def _check_plain_date(value: Any, name: str) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime) or not isinstance(value, date):
+        raise _invalid_request(f"{name} должен быть date, а не datetime")
+    return value.isoformat()
+
+
+def _build_documents_params(
+    *,
+    doc_type: DocType | None,
+    status_id: int | None,
+    date_from: date | None,
+    date_to: date | None,
+    is_favorite: bool | None,
+    limit: int | None,
+    offset: int | None,
+) -> dict[str, Any]:
+    parsed_doc_type: str | None = None
+    if doc_type is not None:
+        try:
+            parsed_doc_type = DocType(doc_type).value
+        except ValueError as exc:
+            raise _invalid_request(f"doc_type: неизвестное значение {doc_type!r}") from exc
+
+    parsed_date_from = _check_plain_date(date_from, "date_from")
+    parsed_date_to = _check_plain_date(date_to, "date_to")
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise _invalid_request("date_from не может быть позже date_to")
+
+    if is_favorite is not None and not isinstance(is_favorite, bool):
+        raise _invalid_request("is_favorite должен быть bool")
+
+    return _drop_none(
+        docType=parsed_doc_type,
+        statusId=_check_int(status_id, "status_id", minimum=1) if status_id is not None else None,
+        dateFrom=parsed_date_from,
+        dateTo=parsed_date_to,
+        isFavorite=is_favorite,
+        limit=_check_int(limit, "limit", minimum=1, maximum=MAX_DOCUMENTS_LIMIT)
+        if limit is not None
+        else None,
+        offset=_check_int(offset, "offset", minimum=0) if offset is not None else None,
+    )
+
+
+def _resolve_idempotency_key(idempotency_key: str | None) -> str:
+    if idempotency_key is None:
+        return str(uuid.uuid4())
+    if not isinstance(idempotency_key, str):
+        raise _invalid_request("idempotency_key должен быть строкой UUID")
+    try:
+        return str(uuid.UUID(idempotency_key))
+    except ValueError as exc:
+        raise _invalid_request("idempotency_key должен быть корректным UUID") from exc
 
 
 def _drop_none(**values: Any) -> dict[str, Any]:
@@ -313,7 +460,7 @@ def _dump(model: BaseModel) -> dict[str, Any]:
     «не передано» и ``null`` для них означают одно и то же. Вложенные ``null``
     (``attributes[].value``) сохраняются — там они значат «очистить реквизит».
     """
-    payload = model.model_dump(by_alias=True, mode="json", exclude_unset=True)
+    payload = model.model_dump(by_alias=True, mode="json")
     return {key: value for key, value in payload.items() if value is not None}
 
 
@@ -323,70 +470,41 @@ def _transport_error(
     request_id: str,
 ) -> BankApiException:
     is_timeout = isinstance(exc, httpx.TimeoutException)
-    return BankApiException(
-        BankApiError(
-            status=httpx.codes.GATEWAY_TIMEOUT if is_timeout else httpx.codes.SERVICE_UNAVAILABLE,
-            error="Timeout" if is_timeout else "ConnectionError",
-            message=f"Ошибка сети: {exc}",
-            path=path,
-        ),
-        request_id,
+    return BankApiException.make(
+        httpx.codes.GATEWAY_TIMEOUT if is_timeout else httpx.codes.SERVICE_UNAVAILABLE,
+        "Timeout" if is_timeout else "ConnectionError",
+        f"Ошибка сети: {exc}",
+        path=path,
+        request_id=request_id,
     )
 
 
 def _build(model: type[ModelT], **fields: Any) -> ModelT:
-    """Собирает тело запроса; ошибка в аргументах тоже становится BankApiException.
-
-    Запрос при этом не уходит, поэтому ``request_id`` нет.
-    """
+    """Собирает модель тела запроса; ошибка валидации становится 400 InvalidRequest."""
     try:
         return model(**fields)
     except ValidationError as exc:
-        raise BankApiException(
-            BankApiError(
-                status=INVALID_REQUEST_STATUS,
-                error="InvalidRequest",
-                message=(
-                    "Некорректные параметры запроса, запрос не отправлялся: "
-                    f"{_describe_errors(exc)}"
-                ),
-            )
-        ) from exc
+        raise _invalid_request(_describe_errors(exc)) from exc
 
 
 def _validate(
-    model: type[BaseModel],
+    response_type: type[BaseModel] | TypeAdapter[Any],
     payload: Any,
     path: str,
     request_id: str,
-    *,
-    as_list: bool,
 ) -> Any:
-    """Проверяет тело ответа; для списочных эндпоинтов — поэлементно."""
-    if as_list and not isinstance(payload, list):
-        raise BankResponseValidationError(
-            BankApiError(
-                status=INVALID_RESPONSE_STATUS,
-                error="InvalidResponse",
-                message=f"Ожидался JSON-массив, пришло {type(payload).__name__}",
-                path=path,
-            ),
-            request_id,
-        )
-
+    """Проверяет тело ответа по схеме или TypeAdapter."""
     try:
-        if as_list:
-            return [model.model_validate(item) for item in payload]
-        return model.model_validate(payload)
+        if isinstance(response_type, TypeAdapter):
+            return response_type.validate_python(payload)
+        return response_type.model_validate(payload)
     except ValidationError as exc:
-        raise BankResponseValidationError(
-            BankApiError(
-                status=INVALID_RESPONSE_STATUS,
-                error="InvalidResponse",
-                message=f"Ответ не соответствует схеме: {_describe_errors(exc)}",
-                path=path,
-            ),
-            request_id,
+        raise BankResponseValidationError.make(
+            INVALID_RESPONSE_STATUS,
+            "InvalidResponse",
+            f"Ответ не соответствует схеме: {_describe_errors(exc)}",
+            path=path,
+            request_id=request_id,
         ) from exc
 
 

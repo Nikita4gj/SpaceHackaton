@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -260,10 +260,12 @@ def test_get_documents_sends_camel_case_query_and_skips_none() -> None:
 
 
 def test_create_document_sends_idempotency_key_and_alias_body() -> None:
+    idempotency_key = "c3d4e5f6-a7b8-9012-cdef-123456789012"
+
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
         assert request.url.path == "/api/v1/clients/2000000020/documents"
-        assert request.headers["X-Idempotency-Key"] == "fixed-key"
+        assert request.headers["X-Idempotency-Key"] == idempotency_key
         assert json.loads(request.content) == {
             "docType": "PAYDOCBY",
             "serviceType": "MOBILE_CLIENT",
@@ -277,7 +279,7 @@ def test_create_document_sends_idempotency_key_and_alias_body() -> None:
             customer_creator_id=30700047,
             doc_type=DocType.PAYDOCBY,
             service_type=ServiceType.MOBILE_CLIENT,
-            idempotency_key="fixed-key",
+            idempotency_key=idempotency_key,
         )
 
     assert result.id == 20095192
@@ -336,9 +338,11 @@ def test_update_document_sends_is_favorite_when_given() -> None:
 
 
 def test_sign_document_sends_signature_and_idempotency_key() -> None:
+    idempotency_key = "f6a7b8c9-d0e1-2345-f012-456789012345"
+
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/v1/clients/2000000020/documents/20095191/sign"
-        assert request.headers["X-Idempotency-Key"] == "sign-key"
+        assert request.headers["X-Idempotency-Key"] == idempotency_key
         assert json.loads(request.content) == {
             "signerId": 30700047,
             "signType": "GOS_ECP",
@@ -355,7 +359,7 @@ def test_sign_document_sends_signature_and_idempotency_key() -> None:
             sign_type=SignType.GOS_ECP,
             signature="MIIBgAYJKoZIhvcNAQcC",
             certificate_serial="4A1B2C3D4E5F6789",
-            idempotency_key="sign-key",
+            idempotency_key=idempotency_key,
         )
 
     assert result.status.id == 17041
@@ -368,15 +372,8 @@ def test_empty_body_with_model_is_rejected() -> None:
     with make_client(handler) as client, pytest.raises(BankResponseValidationError) as exc_info:
         client.get_client(2000000020)
 
-    assert "Пустое тело ответа" in exc_info.value.api_error.message
-
-
-def test_empty_body_returns_none() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(204)
-
-    with make_client(handler) as client:
-        assert client._request("DELETE", "/api/v1/clients/2000000020") is None
+    assert exc_info.value.status == 502
+    assert exc_info.value.api_error.error == "InvalidResponse"
 
 
 # --- Контракт: наружу выходит только BankApiException ----------------------
@@ -493,8 +490,10 @@ def test_array_instead_of_object_is_rejected() -> None:
     with make_client(handler) as client, pytest.raises(BankResponseValidationError) as exc_info:
         client.get_client(2000000020)
 
-    assert "Ожидался" not in exc_info.value.api_error.message
-    assert "valid dictionary" in exc_info.value.api_error.message
+    error = exc_info.value
+    assert error.status == 502
+    assert error.api_error.error == "InvalidResponse"
+    assert error.api_error.path == "/api/v1/clients/2000000020"
 
 
 def test_object_instead_of_array_is_rejected() -> None:
@@ -504,4 +503,324 @@ def test_object_instead_of_array_is_rejected() -> None:
     with make_client(handler) as client, pytest.raises(BankResponseValidationError) as exc_info:
         client.get_documents(2000000020)
 
-    assert "Ожидался JSON-массив" in exc_info.value.api_error.message
+    error = exc_info.value
+    assert error.status == 502
+    assert error.api_error.error == "InvalidResponse"
+    assert error.api_error.path == "/api/v1/clients/2000000020/documents"
+
+
+def test_empty_string_message_in_error_is_preserved() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            404,
+            json={"status": 404, "error": "Not Found", "message": ""},
+        )
+
+    with make_client(handler) as client, pytest.raises(BankApiException) as exc_info:
+        client.get_client(2000000020)
+
+    assert exc_info.value.api_error.error == "Not Found"
+    assert exc_info.value.api_error.message == ""
+
+
+def test_sign_document_otp_sms_omits_optional_fields() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body == {
+            "signerId": 30700047,
+            "signType": "OTP_SMS",
+            "signature": "123456",
+        }
+        assert "certificateSerial" not in body
+        assert "postClientSignerId" not in body
+        return httpx.Response(200, json=DOCUMENT_PAYLOAD)
+
+    with make_client(handler) as client:
+        result = client.sign_document(
+            2000000020,
+            20095191,
+            signer_id=30700047,
+            sign_type=SignType.OTP_SMS,
+            signature="123456",
+        )
+
+    assert result.id == 20095191
+
+
+def test_get_balance_accepts_non_28_char_valid_iban() -> None:
+    iban = "DE89370400440532013000"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/api/v1/accounts/{iban}/balance"
+        return httpx.Response(
+            200,
+            json={
+                "accountNumber": iban,
+                "clientId": 2000000020,
+                "currency": {"code": "978", "alphaCode": "EUR"},
+                "balance": "100.00",
+            },
+        )
+
+    with make_client(handler) as client:
+        assert client.get_balance(iban).account_number == iban
+
+
+def test_nested_error_with_non_string_fields_does_not_leak_validation_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            404,
+            json={"requestId": 12345, "timestamp": 999, "error": {"code": "X", "message": "Y"}},
+        )
+
+    with make_client(handler) as client, pytest.raises(BankApiException) as exc_info:
+        client.get_client(2000000020)
+
+    assert exc_info.value.status == 404
+    assert exc_info.value.api_error.error == "X"
+    assert exc_info.value.api_error.message == "Y"
+    assert exc_info.value.api_error.request_id == "12345"
+    assert exc_info.value.api_error.path == "/api/v1/clients/2000000020"
+
+
+def test_flat_error_without_status_uses_http_status_and_path_fallback() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            500,
+            json={"status": 200, "error": "Internal Error", "message": "Сбой АБС"},
+        )
+
+    with make_client(handler) as client, pytest.raises(BankApiException) as exc_info:
+        client.get_client(2000000020)
+
+    error = exc_info.value.api_error
+    assert error.status == 500
+    assert error.error == "Internal Error"
+    assert error.message == "Сбой АБС"
+    assert error.path == "/api/v1/clients/2000000020"
+
+
+def test_html_error_body_is_wrapped() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, content=b"<html>Bad Gateway</html>")
+
+    with make_client(handler) as client, pytest.raises(BankApiException) as exc_info:
+        client.get_client(2000000020)
+
+    assert exc_info.value.status == 502
+    assert "Bad Gateway" in exc_info.value.api_error.message
+
+
+def test_value_error_at_request_time_is_wrapped() -> None:
+    class RaisingClient:
+        def request(self, *args: Any, **kwargs: Any) -> httpx.Response:
+            raise UnicodeEncodeError("ascii", "ключ", 0, 4, "ordinal not in range(128)")
+
+        def close(self) -> None:
+            pass
+
+    client = BankClient(RaisingClient())  # type: ignore[arg-type]
+
+    with pytest.raises(BankApiException) as exc_info:
+        client.get_client(2000000020)
+
+    assert exc_info.value.status == 500
+    assert exc_info.value.api_error.error == "ClientError"
+
+
+@pytest.mark.parametrize(
+    ("base_url", "jwt_token", "timeout"),
+    [
+        ("", "token", 5.0),
+        ("example.com", "token", 5.0),
+        ("https://bank.test", "", 5.0),
+        ("https://bank.test", "токен", 5.0),
+        ("https://bank.test", "bad\ntoken", 5.0),
+        ("https://bank.test", "token", 0.0),
+        ("https://bank.test", "token", -1.0),
+    ],
+)
+def test_create_bank_http_client_rejects_invalid_config(
+    base_url: str, jwt_token: str, timeout: float
+) -> None:
+    with pytest.raises(BankApiException) as exc_info:
+        create_bank_http_client(base_url, jwt_token, timeout=timeout)
+
+    assert exc_info.value.status == 500
+    assert exc_info.value.api_error.error == "ClientError"
+
+
+def test_create_bank_http_client_sets_headers_and_strips_slash() -> None:
+    http_client = create_bank_http_client("https://bank.test/", "jwt-123")
+    try:
+        assert str(http_client.base_url) == "https://bank.test"
+        assert http_client.headers["Authorization"] == "Bearer jwt-123"
+        assert http_client.headers["Accept"] == "application/json"
+    finally:
+        http_client.close()
+
+
+def test_owns_client_false_keeps_external_http_client_open() -> None:
+    http_client = httpx.Client(
+        base_url=BASE_URL,
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)),
+    )
+    try:
+        with BankClient(http_client, owns_client=False) as client:
+            client.get_client(2000000020)
+        assert not http_client.is_closed
+    finally:
+        http_client.close()
+
+
+def test_get_client_accepts_uppercase_id_and_optional_nulls() -> None:
+    payload = {
+        "Id": 2000000024,
+        "name": "ИП Краснов",
+        "branch": {"id": 51, "bic": "BPSBBY2X", "nameBic": "ОАО 'СБЕР БАНК' Г.МИНСК"},
+        "unp": "922117914",
+        "type": {"id": 2, "nameShort": "ИП", "description": "Индивидуальный предприниматель"},
+        "lawAddress": {"address": "Мельникайте ул. 16", "country": "БЕЛАРУСЬ", "region": None, "zip": None},
+        "contacts": None,
+        "accounts": [],
+    }
+
+    with make_client(lambda r: httpx.Response(200, json=payload)) as client:
+        result = client.get_client(2000000024)
+
+    assert result.id == 2000000024
+    assert result.contacts is None
+    assert result.law_address.region is None
+    assert result.accounts == []
+
+
+def test_get_counterparties_sends_name_filter() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["name"] == "АСТРА"
+        return httpx.Response(200, json=[])
+
+    with make_client(handler) as client:
+        assert client.get_counterparties(2000000020, name="АСТРА") == []
+
+
+def test_get_documents_sends_all_optional_filters() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        assert params["statusId"] == "17041"
+        assert params["dateTo"] == "2026-11-23"
+        assert params["isFavorite"] == "true"
+        assert params["limit"] == "50"
+        assert params["offset"] == "10"
+        return httpx.Response(200, json=[DOCUMENT_PAYLOAD])
+
+    with make_client(handler) as client:
+        result = client.get_documents(
+            2000000020,
+            status_id=17041,
+            date_to=date(2026, 11, 23),
+            is_favorite=True,
+            limit=50,
+            offset=10,
+        )
+
+    assert len(result) == 1
+
+
+def test_list_validation_error_includes_item_index() -> None:
+    bad_doc = {**DOCUMENT_PAYLOAD, "id": "not-an-int"}
+
+    with (
+        make_client(lambda r: httpx.Response(200, json=[DOCUMENT_PAYLOAD, bad_doc])) as client,
+        pytest.raises(BankResponseValidationError) as exc_info,
+    ):
+        client.get_documents(2000000020)
+
+    assert "1.id" in exc_info.value.api_error.message
+
+
+@pytest.mark.parametrize(
+    "bad_call",
+    [
+        lambda c: c.get_client(True),
+        lambda c: c.get_client(0),
+        lambda c: c.get_counterparties(2000000020, unp="   "),
+        lambda c: c.get_counterparties(2000000020, name="   "),
+        lambda c: c.get_balance("../../clients/1"),
+        lambda c: c.get_balance("123?admin=1"),
+        lambda c: c.get_balance("BY02SHORT"),
+        lambda c: c.get_balance("BY02BPSB30121962750139330010\n"),
+        lambda c: c.get_documents(2000000020, doc_type="BAD"),
+        lambda c: c.get_documents(2000000020, status_id=0),
+        lambda c: c.get_documents(2000000020, date_from=datetime(2026, 11, 1, 12, 0)),
+        lambda c: c.get_documents(2000000020, date_from=date(2026, 11, 10), date_to=date(2026, 11, 1)),
+        lambda c: c.get_documents(2000000020, limit=101),
+        lambda c: c.get_documents(2000000020, offset=-1),
+        lambda c: c.create_document(2000000020, customer_creator_id=30700047, idempotency_key=""),
+        lambda c: c.create_document(2000000020, customer_creator_id=30700047, idempotency_key="ключ"),
+        lambda c: c.update_document(
+            2000000020,
+            20095191,
+            attributes=[
+                DocumentAttribute(enum_name="PAYMENT_TYPE", value="1"),
+                DocumentAttribute(enum_name="PAYMENT_TYPE", value="2"),
+            ],
+        ),
+        lambda c: c.sign_document(
+            2000000020,
+            20095191,
+            signer_id=30700047,
+            sign_type=SignType.OTP_SMS,
+            signature="   ",
+        ),
+        lambda c: c.sign_document(
+            2000000020,
+            20095191,
+            signer_id=30700047,
+            sign_type=SignType.GOS_ECP,
+            signature="sig",
+        ),
+        lambda c: c.sign_document(
+            2000000020,
+            20095191,
+            signer_id=30700047,
+            sign_type=SignType.MOBILE_ECP,
+            signature="sig",
+            certificate_serial="   ",
+        ),
+        lambda c: c.sign_document(
+            2000000020,
+            20095191,
+            signer_id=30700047,
+            sign_type=SignType.OTP_SMS,
+            signature="123456",
+            idempotency_key="not-a-uuid",
+        ),
+    ],
+)
+def test_invalid_arguments_raise_400_without_sending_request(bad_call: Any) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("запрос не должен уходить в банк")
+
+    with make_client(handler) as client, pytest.raises(BankApiException) as exc_info:
+        bad_call(client)
+
+    assert exc_info.value.status == 400
+    assert exc_info.value.api_error.error == "InvalidRequest"
+    assert exc_info.value.request_id is None
+
+
+def test_generated_idempotency_key_is_preserved_on_network_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("нет связи", request=request)
+
+    with make_client(handler) as client, pytest.raises(BankApiException) as exc_info:
+        client.create_document(2000000020, customer_creator_id=30700047)
+
+    assert exc_info.value.status == 503
+    assert exc_info.value.idempotency_key is not None
+    assert uuid.UUID(exc_info.value.idempotency_key)
+
+
+def test_blank_document_attribute_enum_name_is_rejected() -> None:
+    with pytest.raises(ValueError):
+        DocumentAttribute(enum_name="   ", value="1")

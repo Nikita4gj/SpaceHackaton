@@ -6,8 +6,30 @@
 
 from decimal import Decimal
 from enum import StrEnum
+from typing import Annotated
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    Strict,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
+
+
+def _require_non_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("строка не должна быть пустой")
+    return value
+
+
+PositiveStrictInt = Annotated[int, Strict(), Field(gt=0)]
+StrictBool = Annotated[bool, Strict()]
+NonBlankStr = Annotated[str, AfterValidator(_require_non_blank)]
 
 
 class ApiModel(BaseModel):
@@ -102,7 +124,7 @@ class SignType(StrEnum):
 
 
 class DocumentAttribute(ApiModel):
-    enum_name: str = Field(alias="enumName")
+    enum_name: NonBlankStr = Field(alias="enumName")
     # null и "" по спеке означают «очистить реквизит», поэтому None обязателен в модели.
     value: str | None
 
@@ -130,26 +152,48 @@ class CreatedDocument(ApiModel):
     id: int
 
 
+COUNTERPARTIES_ADAPTER: TypeAdapter[list[Counterparty]] = TypeAdapter(list[Counterparty])
+DOCUMENTS_ADAPTER: TypeAdapter[list[Document]] = TypeAdapter(list[Document])
+
+
 # --- Тела запросов ---------------------------------------------------------
 
 
 class CreateDocumentRequest(ApiModel):
     doc_type: DocType = Field(alias="docType")
     service_type: ServiceType = Field(alias="serviceType")
-    customer_creator_id: int = Field(alias="customerCreatorId")
+    customer_creator_id: PositiveStrictInt = Field(alias="customerCreatorId")
 
 
 class UpdateDocumentRequest(ApiModel):
     attributes: list[DocumentAttribute]
-    is_favorite: bool | None = Field(default=None, alias="isFavorite")
+    is_favorite: StrictBool | None = Field(default=None, alias="isFavorite")
+
+    @field_validator("attributes")
+    @classmethod
+    def _check_unique_attributes(cls, attributes: list[DocumentAttribute]) -> list[DocumentAttribute]:
+        seen: set[str] = set()
+        for attr in attributes:
+            if attr.enum_name in seen:
+                raise ValueError(f"дублирующийся enum_name: {attr.enum_name}")
+            seen.add(attr.enum_name)
+        return attributes
 
 
 class SignDocumentRequest(ApiModel):
-    signer_id: int = Field(alias="signerId")
-    post_client_signer_id: int | None = Field(default=None, alias="postClientSignerId")
+    signer_id: PositiveStrictInt = Field(alias="signerId")
+    post_client_signer_id: PositiveStrictInt | None = Field(
+        default=None, alias="postClientSignerId"
+    )
     sign_type: SignType = Field(alias="signType")
-    signature: str
-    certificate_serial: str | None = Field(default=None, alias="certificateSerial")
+    signature: NonBlankStr
+    certificate_serial: NonBlankStr | None = Field(default=None, alias="certificateSerial")
+
+    @model_validator(mode="after")
+    def _check_certificate_serial(self) -> "SignDocumentRequest":
+        if self.sign_type in (SignType.GOS_ECP, SignType.MOBILE_ECP) and self.certificate_serial is None:
+            raise ValueError("certificate_serial обязателен для GOS_ECP и MOBILE_ECP")
+        return self
 
 
 # --- Ошибки ----------------------------------------------------------------
