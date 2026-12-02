@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -53,6 +54,7 @@ from spacehackaton.agent.tool_schemas import (
     UpdateDocumentArgs,
 )
 from spacehackaton.client import (
+    AccountBalance,
     BankApiException,
     BankClient,
     Counterparty,
@@ -295,11 +297,8 @@ class BankTools:
 
     def _prepare_payment(self, params: PreparePaymentArgs) -> dict[str, Any]:
         client = self._bank_client.get_client(params.client_id)
-        customer_account = params.customer_account
-        if customer_account is None:
-            if not client.accounts:
-                return {"status": "error", "message": "У клиента нет счетов для списания."}
-            customer_account = client.accounts[0]
+        if params.customer_account is None and not client.accounts:
+            return {"status": "error", "message": "У клиента нет счетов для списания."}
 
         candidate: Counterparty | None = None
         if params.counterparty_account is None or params.counterparty_unp is None:
@@ -352,6 +351,14 @@ class BankTools:
                 "missing_fields": missing,
             }
 
+        # Черновик создаётся только со счёта, где хватает денег: проверка в коде, а не на совести модели.
+        debit, refusal = self._choose_debit_account(
+            client.accounts, params.customer_account, params.amount, params.currency
+        )
+        if debit is None:
+            return refusal
+        customer_account = debit.account_number
+
         created = self._bank_client.create_document(
             params.client_id, customer_creator_id=params.client_id
         )
@@ -398,7 +405,62 @@ class BankTools:
             "document": document_payload(view),
             "attributes": {a.enum_name: a.value for a in document.attributes},
             "requires_confirmation": True,
+            "debit_account": {
+                "account": debit.account_number,
+                "balance": f"{debit.balance:.2f}",
+                "balance_after": f"{debit.balance - params.amount:.2f}",
+            },
             "next_step": "Покажи пользователю реквизиты и дождись явного подтверждения в интерфейсе.",
+        }
+
+    def _choose_debit_account(
+        self,
+        accounts: list[str],
+        requested: str | None,
+        amount: Decimal,
+        currency: str,
+    ) -> tuple[AccountBalance, None] | tuple[None, dict[str, Any]]:
+        """Счёт списания, где хватает денег, или отказ с остатками вместо черновика.
+
+        Если счёт указан — проверяется он, а подходящие другие счета предлагаются альтернативой.
+        Если нет — берётся первый счёт в валюте платежа с достаточным остатком.
+        """
+        candidates = [requested] if requested else []
+        candidates += [acc for acc in accounts if acc != requested]
+        checked: list[dict[str, Any]] = []
+        for account in candidates:
+            try:
+                balance = self._bank_client.get_balance(account)
+            except BankApiException:
+                continue  # счёт не читается в банке — списывать с него тоже нельзя
+            same_currency = currency.upper() in {
+                balance.currency.code,
+                balance.currency.alpha_code.upper(),
+            }
+            enough = same_currency and balance.balance >= amount
+            if enough and (requested is None or account == requested):
+                return balance, None
+            checked.append(
+                {
+                    "account": account,
+                    "currency": balance.currency.alpha_code,
+                    "balance": f"{balance.balance:.2f}",
+                    "sufficient": enough,
+                }
+            )
+
+        alternatives = [item["account"] for item in checked if item["sufficient"]]
+        where = f"на счёте {requested}" if requested else "ни на одном счёте в валюте платежа"
+        return None, {
+            "status": "insufficient_funds",
+            "message": (
+                f"Недостаточно средств {where} для платежа {amount:.2f}: черновик не создан, "
+                "деньги не списаны."
+                + (f" Хватает на счетах: {', '.join(alternatives)}." if alternatives else "")
+            ),
+            "requested_amount": f"{amount:.2f}",
+            "accounts": checked,
+            "alternatives": alternatives,
         }
 
     def execute(self, name: str, args: dict[str, Any]) -> Any:

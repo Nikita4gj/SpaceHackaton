@@ -24,6 +24,7 @@ from spacehackaton.agent.document_data import (
     ATTR_DOC_DATE,
     ATTR_PURPOSE,
     DocumentView,
+    is_signable_status,
     to_view,
 )
 from spacehackaton.audit import AuditEventType, AuditLogger
@@ -38,6 +39,7 @@ from spacehackaton.client import (
     create_bank_http_client,
 )
 from spacehackaton.config import Settings
+from spacehackaton.web.formatting import display_currency, format_money, short_account
 
 DEFAULT_CLIENT_ID = 2000000020
 
@@ -66,12 +68,18 @@ _SIGN_INTENT_RE = re.compile(
 _CODE_LIKE_RE = re.compile(r"^\d{4,8}$")
 
 
-def _status_meta(document: Document) -> tuple[str, str]:
+def _status_meta(document: Document, view: DocumentView) -> tuple[str, str]:
     name = document.status.name.upper()
     desc = (document.status.business_description or "").strip()
-    if name in {"DRAFT", "NEW"} or "черновик" in desc.lower():
-        return (desc or "Черновик"), "draft"
-    if name in {"ERROR", "REJECTED", "FAILED", "CANCELLED"} or "ошиб" in desc.lower():
+    # Банк отдаёт неподписанный документ как 17010 «Готов к подписанию» без описания:
+    # та же проверка, что у агента, иначе он выглядел исполненным и кнопки подписи не было.
+    if is_signable_status(view):
+        return (desc or document.status.name or "Черновик"), "draft"
+    if (
+        name in {"ERROR", "REJECTED", "FAILED", "CANCELLED"}
+        or "ошиб" in desc.lower()
+        or "отклон" in f"{name} {desc}".lower()
+    ):
         return (desc or "Ошибка"), "error"
     return (desc or document.status.name or "Исполнен"), "done"
 
@@ -80,7 +88,7 @@ def serialize_document(doc: Document) -> dict[str, Any]:
     """Преобразует Document из банковского API в структуру для UI."""
     view: DocumentView = to_view(doc)
     attrs = view.attributes
-    status_label, status_kind = _status_meta(doc)
+    status_label, status_kind = _status_meta(doc, view)
     currency = display_currency(view.currency)
     amount_str = f"{view.amount:.2f}" if view.amount is not None else "0.00"
     doc_date = attrs.get(ATTR_DOC_DATE) or (

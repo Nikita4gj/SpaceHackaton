@@ -231,3 +231,15 @@ def test_code_in_chat_without_draft_is_not_sent_anywhere(tmp_path: Path) -> None
     res = client.post("/api/assistant/chat", json={"message": "0000"})
     assert res.status_code == 200
     assert "Коды подтверждения в чат не вводятся" in res.json()["reply"]
+
+
+def test_bank_ready_to_sign_status_is_signable_in_ui(tmp_path: Path) -> None:
+    # Реальный банк отдаёт неподписанный документ как 17010 «Готов к подписанию» без описания.
+    backend = _FakeBankBackend()
+    backend.docs[3000]["status"] = {"id": 17010, "name": "Готов к подписанию", "businessDescription": None}
+    client = _build_client(tmp_path, backend.handler)
+
+    doc = client.get("/api/documents/3000").json()["document"]
+    assert doc["status_kind"] == "draft"
+    assert doc["can_sign"] is True
+    assert doc["status_label"] == "Готов к подписанию"

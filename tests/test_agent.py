@@ -361,6 +361,8 @@ def test_prepare_payment_normalizes_currency_to_iso_code_and_country_from_iban()
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/v1/clients/2000000020":
             return httpx.Response(200, json=CLIENT_PAYLOAD)
+        if request.url.path.endswith("/balance"):
+            return httpx.Response(200, json=_balance_payload(request.url.path.split("/")[4], "1000.00"))
         if request.url.path == "/api/v1/clients/2000000020/documents" and request.method == "POST":
             return httpx.Response(200, json={"id": 9001})
         if request.url.path == "/api/v1/clients/2000000020/documents/9001" and request.method == "PATCH":
@@ -524,3 +526,95 @@ def test_agent_answers_offtopic_without_llm_call(tmp_path: Path) -> None:
     assert llm.requests == []
     assert [m["role"] for m in history] == ["user", "assistant"]
     assert [e["event"] for e in audit.events] == ["off_topic"]
+
+
+
+ACC_MAIN = "BY02BPSB30121962750139330010"
+ACC_SPARE = "BY03BPSB30121692710539330020"
+
+
+def _balance_payload(account: str, balance: str) -> dict[str, Any]:
+    return {
+        "accountNumber": account,
+        "clientId": 2000000020,
+        "currency": {"code": "933", "alphaCode": "BYN"},
+        "balance": balance,
+    }
+
+
+def _funds_bank(balances: dict[str, str], created: list[int]) -> Any:
+    client_payload = {**CLIENT_PAYLOAD, "accounts": list(balances)}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/clients/2000000020":
+            return httpx.Response(200, json=client_payload)
+        if path.endswith("/balance"):
+            account = path.split("/")[4]
+            return httpx.Response(200, json=_balance_payload(account, balances[account]))
+        if path == "/api/v1/clients/2000000020/documents" and request.method == "POST":
+            created.append(9002)
+            return httpx.Response(200, json={"id": 9002})
+        if path == "/api/v1/clients/2000000020/documents/9002" and request.method == "PATCH":
+            body = json.loads(request.content.decode())
+            return httpx.Response(
+                200,
+                json={
+                    "id": 9002,
+                    "docType": "PAYDOCBY",
+                    "status": {"id": 17010, "name": "Готов к подписанию", "businessDescription": None},
+                    "attributes": body["attributes"],
+                    "isFavorite": False,
+                },
+            )
+        return httpx.Response(404, json={"message": "not found"})
+
+    return handler
+
+
+_PAYMENT_ARGS: dict[str, Any] = {
+    "client_id": 2000000020,
+    "counterparty": "ООО Бета",
+    "counterparty_unp": "200000102",
+    "counterparty_account": "BY31BPSB30121962750139350002",
+    "amount": "20000.00",
+    "payment_purpose": "Оплата по договору № 45",
+}
+
+
+def test_prepare_payment_debits_account_that_has_enough_money() -> None:
+    created: list[int] = []
+    handler = _funds_bank({ACC_MAIN: "5000.00", ACC_SPARE: "25000.00"}, created)
+    with make_bank_client(handler) as bank_client:
+        res = BankTools(bank_client).execute("prepare_payment", dict(_PAYMENT_ARGS))
+
+    assert res["status"] == "draft_prepared"
+    assert res["debit_account"] == {
+        "account": ACC_SPARE,
+        "balance": "25000.00",
+        "balance_after": "5000.00",
+    }
+
+
+def test_prepare_payment_refuses_when_no_account_has_enough_money() -> None:
+    created: list[int] = []
+    handler = _funds_bank({ACC_MAIN: "5000.00", ACC_SPARE: "1000.00"}, created)
+    with make_bank_client(handler) as bank_client:
+        res = BankTools(bank_client).execute("prepare_payment", dict(_PAYMENT_ARGS))
+
+    assert res["status"] == "insufficient_funds"
+    assert res["alternatives"] == []
+    assert created == []  # черновик в банке не создавался
+
+
+def test_prepare_payment_on_requested_poor_account_suggests_alternative() -> None:
+    created: list[int] = []
+    handler = _funds_bank({ACC_MAIN: "5000.00", ACC_SPARE: "25000.00"}, created)
+    with make_bank_client(handler) as bank_client:
+        res = BankTools(bank_client).execute(
+            "prepare_payment", {**_PAYMENT_ARGS, "customer_account": ACC_MAIN}
+        )
+
+    assert res["status"] == "insufficient_funds"
+    assert res["alternatives"] == [ACC_SPARE]
+    assert created == []
