@@ -115,6 +115,54 @@
   background-color: var(--bg-surface-soft);
 }
 
+.desktop-client-switcher {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.client-switch-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.client-switch-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.client-switch-btn {
+  height: 32px;
+  padding: 0 12px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.client-switch-btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background-color: var(--bg-surface-soft);
+}
+
+.client-switch-btn.is-confirm {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.client-switch-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .app-client-input {
   height: 36px;
   width: 150px;
@@ -1220,6 +1268,7 @@ body:has(.assistant-resize-handle.is-dragging) {
     font-size: 17px;
   }
 
+  .desktop-client-switcher,
   .app-client-chip,
   .app-balance-pill,
   .app-api-pill {
@@ -1262,10 +1311,9 @@ body:has(.assistant-resize-handle.is-dragging) {
 
   .mobile-context-strip {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 12px 16px;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
     background-color: var(--bg-surface);
     border-radius: var(--radius-inner);
     box-shadow: var(--shadow-sheet);
@@ -1273,16 +1321,93 @@ body:has(.assistant-resize-handle.is-dragging) {
     color: var(--text-primary);
   }
 
-  .mobile-context-strip > span:first-child {
+  .mobile-context-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .mobile-client-trigger {
+    flex: 1;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 4px 6px;
+    margin: -4px -6px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .mobile-client-trigger:active {
+    background-color: var(--bg-surface-soft);
+  }
+
+  .mobile-client-name {
+    max-width: 100%;
+    font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .mobile-context-strip > span:last-child {
-    flex-shrink: 0;
+  .mobile-client-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
     white-space: nowrap;
+  }
+
+  .mobile-status-btn {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background-color: var(--ok-bg);
+    color: var(--ok-text);
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .mobile-status-btn.is-offline {
+    background-color: var(--draft-bg);
+    color: var(--draft-text);
+  }
+
+  .client-switch-form.is-mobile {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+
+  .client-switch-form.is-mobile .app-client-input {
+    flex: 1 1 140px;
+    width: auto;
+    height: 38px;
+    font-size: 16px;
+  }
+
+  .client-switch-form.is-mobile .client-switch-btn {
+    height: 38px;
+    padding: 0 14px;
   }
 
   .view-card,

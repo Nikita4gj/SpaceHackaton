@@ -4,6 +4,7 @@ import {
   LayoutGrid,
   ListChecks,
   MessageSquare,
+  Pencil,
   RefreshCw,
   Users,
   Wallet,
@@ -279,6 +280,45 @@ export function App() {
     }
   }
 
+  function openClientEditor() {
+    setClientIdInput(String(overview?.active_client_id ?? clientIdInput));
+    setEditingClient(true);
+  }
+
+  function cancelClientEditor() {
+    setClientIdInput(String(overview?.active_client_id ?? ''));
+    setEditingClient(false);
+  }
+
+  function renderClientSwitchForm(mobile = false) {
+    return (
+      <form
+        className={`client-switch-form ${mobile ? 'is-mobile' : ''}`}
+        onSubmit={(e) => void handleSwitchClient(e)}
+      >
+        <input
+          type="text"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          aria-label="ID клиента"
+          placeholder="ID клиента"
+          value={clientIdInput}
+          onChange={(e) => setClientIdInput(e.target.value)}
+          className="app-client-input"
+          autoFocus
+        />
+        <div className="client-switch-actions">
+          <button type="submit" className="client-switch-btn is-confirm" disabled={busyAction}>
+            OK
+          </button>
+          <button type="button" className="client-switch-btn" onClick={cancelClientEditor}>
+            Отмена
+          </button>
+        </div>
+      </form>
+    );
+  }
+
   const route = parseRoute(pathname);
   const selectedDocument: DocumentItem | undefined =
     route.documentId && overview
@@ -320,42 +360,20 @@ export function App() {
             <span>Бизнес-Банк ИП</span>
           </button>
 
-          {editingClient ? (
-            <form onSubmit={(e) => void handleSwitchClient(e)} style={{ display: 'flex', gap: 6 }}>
-              <input
-                type="text"
-                aria-label="ID клиента"
-                value={clientIdInput}
-                onChange={(e) => setClientIdInput(e.target.value)}
-                className="app-client-input"
-              />
-              <button
-                type="submit"
-                className="app-client-chip"
-                style={{ height: 32, padding: '0 10px' }}
-                disabled={busyAction}
-              >
-                OK
-              </button>
+          <div className="desktop-client-switcher">
+            {editingClient ? (
+              renderClientSwitchForm(false)
+            ) : (
               <button
                 type="button"
                 className="app-client-chip"
-                style={{ height: 32, padding: '0 10px' }}
-                onClick={() => setEditingClient(false)}
+                title="Нажмите, чтобы сменить ID клиента"
+                onClick={openClientEditor}
               >
-                Отмена
+                {clientLabel}
               </button>
-            </form>
-          ) : (
-            <button
-              type="button"
-              className="app-client-chip"
-              title="Нажмите, чтобы сменить ID клиента"
-              onClick={() => setEditingClient(true)}
-            >
-              {clientLabel}
-            </button>
-          )}
+            )}
+          </div>
         </div>
 
         <div className="app-header-right">
@@ -404,13 +422,32 @@ export function App() {
       <main className="app-main">
         {overview && (
           <div className="mobile-context-strip">
-            <span>
-              <strong>{overview.client?.name ?? `Клиент ${overview.active_client_id}`}</strong>
-              {isBankOnline ? ` · ${overview.total_balance}` : ''}
-            </span>
-            <span style={{ color: isBankOnline ? 'var(--ok-text)' : 'var(--error-text)', fontWeight: 600 }}>
-              {isBankOnline ? 'API онлайн' : 'Нет связи с банком'}
-            </span>
+            <div className="mobile-context-row">
+              <button
+                type="button"
+                className="mobile-client-trigger"
+                onClick={openClientEditor}
+                title="Нажмите, чтобы сменить ID клиента"
+              >
+                <span className="mobile-client-name">
+                  {overview.client?.name ?? `Клиент ${overview.active_client_id}`}
+                </span>
+                <span className="mobile-client-meta">
+                  <span>{isBankOnline ? `${overview.total_balance} · ` : ''}ID {overview.active_client_id}</span>
+                  <Pencil size={12} aria-hidden="true" />
+                </span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-status-btn ${isBankOnline ? '' : 'is-offline'}`}
+                onClick={() => void refreshData()}
+                title="Проверить подключение к банковскому API"
+              >
+                <span className={`status-dot ${isBankOnline ? '' : 'is-offline'}`} aria-hidden="true" />
+                <span>{isBankOnline ? 'API онлайн' : 'Нет связи'}</span>
+              </button>
+            </div>
+            {editingClient && renderClientSwitchForm(true)}
           </div>
         )}
 
