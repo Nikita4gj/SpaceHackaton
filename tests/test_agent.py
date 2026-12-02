@@ -618,3 +618,62 @@ def test_prepare_payment_on_requested_poor_account_suggests_alternative() -> Non
     assert res["status"] == "insufficient_funds"
     assert res["alternatives"] == [ACC_SPARE]
     assert created == []
+
+
+class _FakeRateResponse:
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+def test_exchange_rate_sends_only_currency_and_real_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    def fake_get(url: str, *, params: dict[str, str], timeout: float) -> _FakeRateResponse:
+        calls.append((url, params))
+        return _FakeRateResponse(
+            {"Cur_Abbreviation": "USD", "Cur_Scale": 1, "Cur_OfficialRate": 3.0221, "Date": "2026-11-30T00:00:00"}
+        )
+
+    monkeypatch.setattr("spacehackaton.agent.tools.httpx.get", fake_get)
+    with make_bank_client(lambda r: httpx.Response(404)) as bank_client:
+        res = BankTools(bank_client).execute("get_exchange_rate", {"currency": "USD", "date": "2026-11-30"})
+
+    assert res == {"currency": "USD", "nominal": 1, "rate": 3.0221, "date": "2026-11-30"}
+    assert calls == [("https://api.nbrb.by/exrates/rates/USD", {"parammode": "2", "ondate": "2026-11-30"})]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"currency": "USD", "date": "client 2000000020 balance 24950"},  # свободный текст = канал утечки
+        {"currency": "GBP"},
+        {"currency": "USD", "note": "лишнее поле"},
+    ],
+)
+def test_exchange_rate_rejects_free_text_before_network(
+    monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]
+) -> None:
+    def fail_get(*_: Any, **__: Any) -> None:
+        raise AssertionError("запрос во внешнюю сеть не должен уходить")
+
+    monkeypatch.setattr("spacehackaton.agent.tools.httpx.get", fail_get)
+    with make_bank_client(lambda r: httpx.Response(404)) as bank_client:
+        with pytest.raises(ToolArgumentError):
+            BankTools(bank_client).execute("get_exchange_rate", args)
+
+
+def test_exchange_rate_reports_unavailable_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    def down(*_: Any, **__: Any) -> None:
+        raise httpx.ConnectError("no route")
+
+    monkeypatch.setattr("spacehackaton.agent.tools.httpx.get", down)
+    with make_bank_client(lambda r: httpx.Response(404)) as bank_client:
+        res = BankTools(bank_client).execute("get_exchange_rate", {"currency": "EUR"})
+
+    assert "НБРБ недоступен" in res["error"]

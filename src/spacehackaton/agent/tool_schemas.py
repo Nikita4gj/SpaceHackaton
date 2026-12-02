@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from datetime import date as _Date
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -131,10 +132,13 @@ class GetBalanceArgs(_ToolArgs):
 
 
 class GetExchangeRateArgs(_ToolArgs):
+    # Единственный инструмент, который ходит во внешнюю сеть (api.nbrb.by), поэтому оба
+    # параметра закрыты типами: валюта из списка и календарная дата. Свободный текст —
+    # а с ним и данные клиента после промпт-инъекции — в запрос не попадёт.
     currency: Literal["USD", "EUR", "RUB"] = Field(
         description="Код валюты: USD, EUR или RUB."
     )
-    date: str | None = Field(
+    date: _Date | None = Field(
         default=None,
         description="Дата YYYY-MM-DD. Не указывай для курса на сегодня.",
     )

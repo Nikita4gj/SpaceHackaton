@@ -477,8 +477,8 @@ class BankTools:
     def _get_exchange_rate(self, params: GetExchangeRateArgs) -> dict[str, Any]:
         url = f"https://api.nbrb.by/exrates/rates/{params.currency}"
         query: dict[str, str] = {"parammode": "2"}
-        if params.date and params.date != "today":
-            query["ondate"] = params.date
+        if params.date is not None:
+            query["ondate"] = params.date.isoformat()
 
         try:
             response = httpx.get(url, params=query, timeout=5)
