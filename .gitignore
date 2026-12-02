@@ -8,6 +8,11 @@ dist/
 wheels/
 *.egg-info
 
+# Frontend (Node / Vite / TypeScript)
+node_modules/
+.vite/
+*.tsbuildinfo
+
 # Virtual environments
 .venv
 
