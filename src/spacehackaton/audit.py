@@ -20,6 +20,13 @@ _SENSITIVE_KEYS = frozenset(
         "llm_api_key",
         "token",
         "authorization",
+        "otp_code",
+        "access_token",
+        "refresh_token",
+        "password",
+        "secret",
+        "secret_key",
+        "bearer",
     }
 )
 
@@ -33,6 +40,7 @@ class AuditEventType(StrEnum):
     DRAFT_CREATED = "draft_created"
     PAYMENT_CONFIRMED = "payment_confirmed"
     PAYMENT_REJECTED = "payment_rejected"
+    OFF_TOPIC = "off_topic"
 
 
 class AuditLogger:

@@ -425,8 +425,11 @@ def test_every_endpoint_wraps_broken_json(call: Any) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"<html>oops</html>")
 
-    with make_client(handler) as client, pytest.raises(BankApiException):
+    with make_client(handler) as client, pytest.raises(BankApiException) as exc_info:
         call(client)
+
+    assert exc_info.value.status == 502
+    assert exc_info.value.api_error.error == "InvalidJSON"
 
 
 def test_closed_client_raises_bank_api_exception() -> None:
@@ -457,6 +460,7 @@ def test_invalid_url_at_request_time_is_wrapped() -> None:
     with pytest.raises(BankApiException) as exc_info:
         client.get_client(2000000020)
 
+    assert exc_info.value.status == 500
     assert exc_info.value.api_error.error == "ClientError"
 
 
@@ -638,6 +642,13 @@ def test_value_error_at_request_time_is_wrapped() -> None:
         ("https://bank.test", "bad\ntoken", 5.0),
         ("https://bank.test", "token", 0.0),
         ("https://bank.test", "token", -1.0),
+        ("https://bank.test/api/v1", "token", 5.0),
+        ("https://bank.test?x=1", "token", 5.0),
+        ("https://bank.test#frag", "token", 5.0),
+        ("https://bank.test", "bad\x0btoken", 5.0),
+        ("https://bank.test", "bad\x7ftoken", 5.0),
+        ("https://bank.test", "bad token", 5.0),
+        ("https://bank.test", "bad\ttoken", 5.0),
     ],
 )
 def test_create_bank_http_client_rejects_invalid_config(
@@ -751,10 +762,19 @@ def test_list_validation_error_includes_item_index() -> None:
         lambda c: c.get_balance("BY02BPSB30121962750139330010\n"),
         lambda c: c.get_documents(2000000020, doc_type="BAD"),
         lambda c: c.get_documents(2000000020, status_id=0),
+        lambda c: c.get_documents(2000000020, status_id=True),
         lambda c: c.get_documents(2000000020, date_from=datetime(2026, 11, 1, 12, 0)),
+        lambda c: c.get_documents(2000000020, date_from=0),  # type: ignore[arg-type]
+        lambda c: c.get_documents(2000000020, date_from=86400),  # type: ignore[arg-type]
+        lambda c: c.get_documents(2000000020, date_to=1767225600.0),  # type: ignore[arg-type]
+        lambda c: c.get_documents(2000000020, date_from=True),  # type: ignore[arg-type]
         lambda c: c.get_documents(2000000020, date_from=date(2026, 11, 10), date_to=date(2026, 11, 1)),
+        lambda c: c.get_documents(2000000020, is_favorite="true"),  # type: ignore[arg-type]
+        lambda c: c.get_documents(2000000020, limit=0),
+        lambda c: c.get_documents(2000000020, limit=True),
         lambda c: c.get_documents(2000000020, limit=101),
         lambda c: c.get_documents(2000000020, offset=-1),
+        lambda c: c.get_documents(2000000020, offset=True),
         lambda c: c.create_document(2000000020, customer_creator_id=30700047, idempotency_key=""),
         lambda c: c.create_document(2000000020, customer_creator_id=30700047, idempotency_key="ключ"),
         lambda c: c.update_document(
@@ -762,7 +782,7 @@ def test_list_validation_error_includes_item_index() -> None:
             20095191,
             attributes=[
                 DocumentAttribute(enum_name="PAYMENT_TYPE", value="1"),
-                DocumentAttribute(enum_name="PAYMENT_TYPE", value="2"),
+                DocumentAttribute(enum_name="  PAYMENT_TYPE  ", value="2"),
             ],
         ),
         lambda c: c.sign_document(
@@ -824,3 +844,186 @@ def test_generated_idempotency_key_is_preserved_on_network_error() -> None:
 def test_blank_document_attribute_enum_name_is_rejected() -> None:
     with pytest.raises(ValueError):
         DocumentAttribute(enum_name="   ", value="1")
+
+    cleaned = DocumentAttribute(enum_name="  PAYMENT_PURPOSE  ", value="Тест")
+    assert cleaned.enum_name == "PAYMENT_PURPOSE"
+
+
+def test_client_handles_http_status_204_and_error_statuses() -> None:
+    with make_client(lambda r: httpx.Response(204)) as client:
+        with pytest.raises(BankResponseValidationError) as exc_204:
+            client.get_client(2000000020)
+        assert exc_204.value.status == 502
+
+    for code in (401, 403, 409, 422):
+        with make_client(lambda r, c=code: httpx.Response(c, json=["list-error"])) as client:
+            with pytest.raises(BankApiException) as exc_info:
+                client.get_client(2000000020)
+            assert exc_info.value.status == code
+            assert exc_info.value.api_error.path == "/api/v1/clients/2000000020"
+
+
+def test_create_bank_http_client_strips_url_and_validates_jwt_and_timeout() -> None:
+    http = create_bank_http_client(" https://bank.test/ ", " valid-token ", timeout=5.0)
+    try:
+        assert str(http.base_url) == "https://bank.test"
+        assert http.headers["Authorization"] == "Bearer valid-token"
+    finally:
+        http.close()
+
+    for bad_token in ("не-ascii", "bad\x00token"):
+        with pytest.raises(BankApiException) as exc_tok:
+            create_bank_http_client("https://bank.test", bad_token)
+        assert exc_tok.value.status == 500
+        assert exc_tok.value.api_error.error == "ClientError"
+
+    for bad_timeout in (float("inf"), float("nan"), True):
+        with pytest.raises(BankApiException) as exc_to:
+            create_bank_http_client("https://bank.test", "token", timeout=bad_timeout)  # type: ignore[arg-type]
+        assert exc_to.value.status == 500
+        assert exc_to.value.api_error.error == "ClientError"
+
+
+def test_empty_update_attributes_rejected_and_errors_truncated() -> None:
+    with make_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as client:
+        with pytest.raises(BankApiException) as exc_empty:
+            client.update_document(2000000020, 20095191, attributes=[])
+        assert exc_empty.value.status == 400
+
+    # Проверка >3 ошибок в ответе для _describe_errors
+    invalid_list = [{"counterparty_id": None} for _ in range(5)]
+    with make_client(lambda r: httpx.Response(200, json=invalid_list)) as client:
+        with pytest.raises(BankResponseValidationError) as exc_many:
+            client.get_counterparties(2000000020)
+        assert "и ещё" in exc_many.value.api_error.message
+
+
+def test_response_optional_fields_and_serialization_aliases() -> None:
+    client_payload = {
+        **CLIENT_PAYLOAD,
+        "branch": {"id": 57, "bic": "BPSBBY2X123", "nameBic": "ОАО 'СБЕР БАНК'"},
+        "type": None,
+    }
+    client_minimal = {**CLIENT_PAYLOAD, "branch": None, "type": None}
+    cp_payload = [
+        {"counterparty_id": "CP-1", "name": "ООО Тест", "account": "BY02BPSB30121962750139330000"}
+    ]
+    doc_payload = {
+        "id": 20095199,
+        "docType": "CURRENCY_PAY",
+        "attributes": [{"enumName": "PAYMENT_PURPOSE"}],
+        "status": {"id": 17001, "name": "Черновик"},
+        "customerCreatorId": None,
+        "serviceType": None,
+        "isFavorite": False,
+    }
+
+    with make_client(lambda r: httpx.Response(200, json=client_payload)) as client:
+        parsed = client.get_client(2000000020)
+        assert parsed.branch is not None and parsed.branch.bic == "BPSBBY2X123"
+        assert parsed.type is None
+        assert parsed.model_dump(by_alias=True)["Id"] == 2000000020
+
+    with make_client(lambda r: httpx.Response(200, json=client_minimal)) as client:
+        assert client.get_client(2000000020).branch is None
+
+    with make_client(lambda r: httpx.Response(200, json=cp_payload)) as client:
+        cp = client.get_counterparties(2000000020)[0]
+        assert cp.unp is None and cp.bank is None and cp.bic is None
+
+    with make_client(lambda r: httpx.Response(200, json=[doc_payload])) as client:
+        doc = client.get_documents(2000000020)[0]
+        assert doc.doc_type == "CURRENCY_PAY"
+        assert doc.attributes[0].value is None
+        assert isinstance(doc.attributes[0], DocumentAttribute)
+        assert doc.customer_creator_id is None
+        assert doc.service_type is None
+
+
+def test_balance_nan_rejected_and_iban_normalized() -> None:
+    with make_client(
+        lambda r: httpx.Response(
+            200,
+            json={
+                "accountNumber": "BY02BPSB30121962750139330010",
+                "clientId": 2000000020,
+                "currency": {"code": "933", "alphaCode": "BYN"},
+                "balance": "NaN",
+            },
+        )
+    ) as client:
+        with pytest.raises(BankResponseValidationError):
+            client.get_balance(" by02bpsb30121962750139330010 ")
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/accounts/BY02BPSB30121962750139330010/balance"
+        return httpx.Response(
+            200,
+            json={
+                "accountNumber": "BY02BPSB30121962750139330010",
+                "clientId": 2000000020,
+                "currency": {"code": "933", "alphaCode": "BYN"},
+                "balance": "10.00",
+            },
+        )
+
+    with make_client(ok_handler) as client:
+        assert client.get_balance(" by02bpsb30121962750139330010 ").balance == Decimal("10.00")
+
+
+def test_documents_query_boundaries_update_false_and_idempotency_preserved() -> None:
+    def docs_handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        assert params["dateFrom"] == "2026-11-01"
+        assert params["dateTo"] == "2026-11-01"
+        assert params["limit"] == "100"
+        assert params["offset"] == "0"
+        return httpx.Response(200, json=[])
+
+    with make_client(docs_handler) as client:
+        assert (
+            client.get_documents(
+                2000000020,
+                date_from=date(2026, 11, 1),
+                date_to=date(2026, 11, 1),
+                limit=100,
+                offset=0,
+            )
+            == []
+        )
+
+    def patch_handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["isFavorite"] is False
+        return httpx.Response(200, json=DOCUMENT_PAYLOAD)
+
+    with make_client(patch_handler) as client:
+        client.update_document(
+            2000000020,
+            20095191,
+            attributes=[DocumentAttribute(enum_name="PAYMENT_TYPE", value="1")],
+            is_favorite=False,
+        )
+
+    def conflict_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, json={"status": 409, "error": "Conflict", "message": "дубль"})
+
+    with make_client(conflict_handler) as client, pytest.raises(BankApiException) as exc_409:
+        client.sign_document(
+            2000000020,
+            20095191,
+            signer_id=30700047,
+            post_client_signer_id=12,
+            sign_type=SignType.MOBILE_ECP,
+            signature="sig",
+            certificate_serial="SERIAL123",
+        )
+    assert exc_409.value.status == 409
+    assert exc_409.value.idempotency_key is not None
+    assert uuid.UUID(exc_409.value.idempotency_key)
+
+    with make_client(lambda r: httpx.Response(200, content=b"{bad")) as client:
+        with pytest.raises(BankApiException) as exc_502:
+            client.create_document(2000000020, customer_creator_id=30700047)
+    assert exc_502.value.status == 502
+    assert exc_502.value.idempotency_key is not None
+    assert uuid.UUID(exc_502.value.idempotency_key)

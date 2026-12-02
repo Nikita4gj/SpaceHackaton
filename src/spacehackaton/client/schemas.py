@@ -4,14 +4,16 @@
 взята из таблиц, имена — из примеров ответов.
 """
 
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import (
     AfterValidator,
     AliasChoices,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     Strict,
@@ -22,14 +24,36 @@ from pydantic import (
 
 
 def _require_non_blank(value: str) -> str:
-    if not value.strip():
+    stripped = value.strip()
+    if not stripped:
         raise ValueError("строка не должна быть пустой")
+    return stripped
+
+
+def _reject_non_date_types(value: object) -> object:
+    # Отсекаем datetime и числа (int/float Pydantic трактует как Unix-секунды).
+    if value is not None and (isinstance(value, datetime) or not isinstance(value, (date, str))):
+        raise ValueError("ожидается date, а не число или datetime")
     return value
 
 
+def _enum_or_str(enum_cls: type[StrEnum]) -> Any:
+    def _coerce(value: object) -> object:
+        if isinstance(value, str):
+            try:
+                return enum_cls(value)
+            except ValueError:
+                return value
+        return value
+
+    return _coerce
+
+
 PositiveStrictInt = Annotated[int, Strict(), Field(gt=0)]
+NonNegativeStrictInt = Annotated[int, Strict(), Field(ge=0)]
 StrictBool = Annotated[bool, Strict()]
-NonBlankStr = Annotated[str, AfterValidator(_require_non_blank)]
+StrictDate = Annotated[date, BeforeValidator(_reject_non_date_types)]
+NonBlankStr = Annotated[str, Strict(), AfterValidator(_require_non_blank)]
 
 
 class ApiModel(BaseModel):
@@ -43,7 +67,7 @@ class ApiModel(BaseModel):
 
 class BranchInfo(ApiModel):
     id: int
-    bic: str = Field(min_length=8, max_length=8)
+    bic: str = Field(min_length=1, max_length=11)
     name_bic: str = Field(alias="nameBic")
 
 
@@ -67,11 +91,11 @@ class Contacts(ApiModel):
 
 class ClientResponse(ApiModel):
     # В таблице спеки поле называется "Id", в примерах ответа и в фикстурах — "id".
-    id: int = Field(validation_alias=AliasChoices("id", "Id"))
+    id: int = Field(validation_alias=AliasChoices("id", "Id"), serialization_alias="Id")
     name: str
-    branch: BranchInfo
+    branch: BranchInfo | None = None
     unp: str
-    type: ClientTypeInfo
+    type: ClientTypeInfo | None = None
     law_address: LawAddress = Field(alias="lawAddress")
     contacts: Contacts | None = None
     accounts: list[str]
@@ -83,10 +107,10 @@ class ClientResponse(ApiModel):
 class Counterparty(ApiModel):
     counterparty_id: str
     name: str
-    unp: str
+    unp: str | None = None
     account: str
-    bank: str
-    bic: str
+    bank: str | None = None
+    bic: str | None = None
 
 
 # --- Баланс ----------------------------------------------------------------
@@ -102,7 +126,7 @@ class AccountBalance(ApiModel):
     client_id: int = Field(alias="clientId")
     currency: Currency
     # decimal, а не float: деньги в строке с двумя знаками после точки.
-    balance: Decimal
+    balance: Decimal = Field(allow_inf_nan=False)
 
 
 # --- Документы -------------------------------------------------------------
@@ -129,6 +153,12 @@ class DocumentAttribute(ApiModel):
     value: str | None
 
 
+class DocumentAttributeResponse(DocumentAttribute):
+    """Атрибут в ответе сервера: ``value`` может быть опущен для пустого поля."""
+
+    value: str | None = None
+
+
 class DocumentStatus(ApiModel):
     id: int
     name: str
@@ -139,12 +169,16 @@ class DocumentStatus(ApiModel):
 
 class Document(ApiModel):
     id: int
-    doc_type: DocType = Field(alias="docType")
-    attributes: list[DocumentAttribute]
+    doc_type: Annotated[DocType | str, BeforeValidator(_enum_or_str(DocType))] = Field(
+        alias="docType"
+    )
+    attributes: list[DocumentAttributeResponse]
     status: DocumentStatus
-    customer_creator_id: int = Field(alias="customerCreatorId")
+    customer_creator_id: int | None = Field(default=None, alias="customerCreatorId")
     post_client_creator_id: int | None = Field(default=None, alias="postClientCreatorId")
-    service_type: ServiceType = Field(alias="serviceType")
+    service_type: Annotated[
+        ServiceType | str | None, BeforeValidator(_enum_or_str(ServiceType))
+    ] = Field(default=None, alias="serviceType")
     is_favorite: bool = Field(alias="isFavorite")
 
 
@@ -165,8 +199,24 @@ class CreateDocumentRequest(ApiModel):
     customer_creator_id: PositiveStrictInt = Field(alias="customerCreatorId")
 
 
+class DocumentsQuery(ApiModel):
+    doc_type: DocType | None = Field(default=None, alias="docType")
+    status_id: PositiveStrictInt | None = Field(default=None, alias="statusId")
+    date_from: StrictDate | None = Field(default=None, alias="dateFrom")
+    date_to: StrictDate | None = Field(default=None, alias="dateTo")
+    is_favorite: StrictBool | None = Field(default=None, alias="isFavorite")
+    limit: Annotated[int, Strict(), Field(ge=1, le=100)] | None = None
+    offset: NonNegativeStrictInt | None = None
+
+    @model_validator(mode="after")
+    def _check_dates_order(self) -> "DocumentsQuery":
+        if self.date_from is not None and self.date_to is not None and self.date_from > self.date_to:
+            raise ValueError("date_from не может быть позже date_to")
+        return self
+
+
 class UpdateDocumentRequest(ApiModel):
-    attributes: list[DocumentAttribute]
+    attributes: list[DocumentAttribute] = Field(min_length=1)
     is_favorite: StrictBool | None = Field(default=None, alias="isFavorite")
 
     @field_validator("attributes")

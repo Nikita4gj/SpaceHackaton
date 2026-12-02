@@ -10,6 +10,7 @@ import pytest
 from openai import APIConnectionError
 
 from spacehackaton.agent import Agent, AgentLlmError, BankTools, ToolArgumentError
+from spacehackaton.agent.topic_guard import OFF_TOPIC_REPLY, TopicDecision, TopicGuard
 from spacehackaton.audit import AuditLogger
 from spacehackaton.client import BankApiException, BankClient
 from spacehackaton.client.schemas import BankApiError
@@ -24,6 +25,17 @@ CLIENT_PAYLOAD: dict[str, Any] = {
     "contacts": None,
     "accounts": ["BY02BPSB30121962750139330010"],
 }
+
+
+@pytest.fixture(autouse=True)
+def _allow_all_topics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Тесты цикла агента не про фильтр тем: короткие «Проверь» не должны отсекаться.
+
+    Сам фильтр покрыт в test_topic_guard.py, подключение к агенту — ниже отдельным тестом.
+    """
+    monkeypatch.setattr(
+        TopicGuard, "check", lambda self, message, history=None: TopicDecision("bank", "test")
+    )
 
 
 def make_bank_client(handler: Any) -> BankClient:
@@ -66,7 +78,10 @@ def llm_tool_calls(*calls: tuple[str, str, str | None]) -> Any:
 def test_bank_tools_schema_and_execute() -> None:
     with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
         tools = BankTools(bank_client)
-        assert [s["function"]["name"] for s in tools.schemas] == ["get_client"]
+        names = [s["function"]["name"] for s in tools.schemas]
+        assert "get_client" in names
+        assert "prepare_payment" in names
+        assert "sign_document" not in names  # По умолчанию заблокировано от prompt injection
 
         result = tools.execute("get_client", {"client_id": "2000000020"})
 
@@ -150,14 +165,16 @@ def test_agent_executes_multiple_tool_calls_and_normalizes_none_arguments(tmp_pa
     assert sent_tool_calls[0]["function"]["arguments"] == "{}"
     assert sent_tool_calls[1]["function"]["arguments"] == "{}"
     assert [m["role"] for m in history] == ["user", "assistant", "tool", "tool", "tool", "assistant"]
+    # c1 и c2 нормализуются в одинаковый get_client({}): второй — повтор упавшего вызова,
+    # поэтому он не выполняется, а сразу получает RepeatedFailedCall.
     assert [e["event"] for e in audit.events] == [
         "tool_call",
         "tool_error",
-        "tool_call",
         "tool_error",
         "tool_call",
         "api_response",
     ]
+    assert audit.events[2]["error"] == "RepeatedFailedCall"
 
 
 def test_agent_logs_bank_api_error_with_idempotency_key(tmp_path: Path) -> None:
@@ -258,3 +275,252 @@ def test_agent_validates_max_steps_and_stops_loop(tmp_path: Path) -> None:
         reply, _ = Agent(llm, "qwen2.5:7b", tools, audit, max_steps=2).chat("Зациклись")  # type: ignore[arg-type]
 
     assert "допустимое число шагов" in reply
+
+
+def test_inline_schema_preserves_default_and_description() -> None:
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        tools = BankTools(bank_client, allow_sign=True)
+        schemas = {s["function"]["name"]: s["function"]["parameters"] for s in tools.schemas}
+
+    create_props = schemas["create_document"]["properties"]
+    assert create_props["doc_type"]["default"] == "PAYDOCBY"
+    assert "description" in create_props["doc_type"]
+    assert create_props["service_type"]["default"] == "MOBILE_CLIENT"
+
+    sign_props = schemas["sign_document"]["properties"]
+    assert "description" in sign_props["sign_type"]
+    assert "idempotency_key" in sign_props
+
+
+def test_find_anomalies_leave_one_out_detects_outlier_at_n3() -> None:
+    from datetime import date
+
+    today = date.today().strftime("%d.%m.%Y")
+    docs = [
+        {
+            "id": 1,
+            "docType": "PAYDOCBY",
+            "status": {"id": 4, "name": "Исполнен"},
+            "attributes": [
+                {"enumName": "COMMON_COLUMNS_CONTRAGENT", "value": "ООО Альфа"},
+                {"enumName": "COMMON_COLUMNS_AMOUNT", "value": "100.00"},
+                {"enumName": "COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE", "value": "933"},
+                {"enumName": "COMMON_COLUMNS_DOC_DATE", "value": today},
+            ],
+            "isFavorite": False,
+        },
+        {
+            "id": 2,
+            "docType": "PAYDOCBY",
+            "status": {"id": 4, "name": "Исполнен"},
+            "attributes": [
+                {"enumName": "COMMON_COLUMNS_CONTRAGENT", "value": "ООО Альфа"},
+                {"enumName": "COMMON_COLUMNS_AMOUNT", "value": "105.00"},
+                {"enumName": "COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE", "value": "933"},
+                {"enumName": "COMMON_COLUMNS_DOC_DATE", "value": today},
+            ],
+            "isFavorite": False,
+        },
+        {
+            "id": 3,
+            "docType": "PAYDOCBY",
+            "status": {"id": 4, "name": "Исполнен"},
+            "attributes": [
+                {"enumName": "COMMON_COLUMNS_CONTRAGENT", "value": "ООО Альфа"},
+                {"enumName": "COMMON_COLUMNS_AMOUNT", "value": "1000.00"},
+                {"enumName": "COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE", "value": "933"},
+                {"enumName": "COMMON_COLUMNS_DOC_DATE", "value": today},
+            ],
+            "isFavorite": False,
+        },
+        {
+            "id": 4,
+            "docType": "PAYDOCBY",
+            "status": {"id": 1, "name": "Черновик"},
+            "attributes": [
+                {"enumName": "COMMON_COLUMNS_CONTRAGENT", "value": "ООО Альфа"},
+                {"enumName": "COMMON_COLUMNS_AMOUNT", "value": "99999.00"},
+                {"enumName": "COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE", "value": "933"},
+                {"enumName": "COMMON_COLUMNS_DOC_DATE", "value": today},
+            ],
+            "isFavorite": False,
+        },
+    ]
+
+    with make_bank_client(lambda r: httpx.Response(200, json=docs)) as bank_client:
+        res = BankTools(bank_client).execute("find_anomalies", {"client_id": 2000000020})
+
+    assert res["analyzed_documents"] == 3  # Черновик исключён
+    assert res["anomalies"]
+    assert res["anomalies"][0]["document"]["id"] == 3
+
+
+def test_prepare_payment_normalizes_currency_to_iso_code_and_country_from_iban() -> None:
+    captured_attrs: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/clients/2000000020":
+            return httpx.Response(200, json=CLIENT_PAYLOAD)
+        if request.url.path == "/api/v1/clients/2000000020/documents" and request.method == "POST":
+            return httpx.Response(200, json={"id": 9001})
+        if request.url.path == "/api/v1/clients/2000000020/documents/9001" and request.method == "PATCH":
+            payload = json.loads(request.content.decode())
+            captured_attrs.extend(payload["attributes"])
+            return httpx.Response(
+                200,
+                json={
+                    "id": 9001,
+                    "docType": "PAYDOCBY",
+                    "status": {"id": 1, "name": "DRAFT", "businessDescription": "Черновик"},
+                    "attributes": payload["attributes"],
+                    "isFavorite": False,
+                },
+            )
+        return httpx.Response(404, json={"message": "not found"})
+
+    with make_bank_client(handler) as bank_client:
+        res = BankTools(bank_client).execute(
+            "prepare_payment",
+            {
+                "client_id": 2000000020,
+                "counterparty": "GmbH Test",
+                "counterparty_unp": "123456789",
+                "counterparty_account": "DE89370400440532013000",
+                "amount": "150.00",
+                "currency": "BYN",
+                "payment_purpose": "Invoice",
+            },
+        )
+
+    assert res["status"] == "draft_prepared"
+    attr_map = {a["enumName"]: a["value"] for a in captured_attrs}
+    assert attr_map["COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE"] == "933"
+    assert attr_map["COMMON_COLUMNS_CONTRAGENT_BANK_COUNTRY_CODE"] == "DE"
+
+
+def test_agent_accepts_dict_arguments_and_redacts_invalid_json(tmp_path: Path) -> None:
+    bad_msg = SimpleNamespace(
+        content=None,
+        tool_calls=[SimpleNamespace(id="c1", function=SimpleNamespace(name="get_client", arguments='{bad "signature":"SECRET"'))],
+    )
+    dict_msg = SimpleNamespace(
+        content=None,
+        tool_calls=[SimpleNamespace(id="c2", function=SimpleNamespace(name="get_client", arguments={"client_id": 2000000020}))],
+    )
+    llm = FakeOpenAI(
+        [
+            SimpleNamespace(choices=[SimpleNamespace(message=bad_msg)]),
+            SimpleNamespace(choices=[SimpleNamespace(message=dict_msg)]),
+            llm_text("ОК"),
+        ]
+    )
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        reply, _ = Agent(llm, "qwen2.5:7b", BankTools(bank_client), audit).chat("тест")  # type: ignore[arg-type]
+
+    assert reply == "ОК"
+    assert "SECRET" not in (tmp_path / "audit.jsonl").read_text(encoding="utf-8")
+
+
+def test_tool_schema_uses_standard_exclusive_minimum() -> None:
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        tools = BankTools(bank_client)
+        prop = tools.schemas[0]["function"]["parameters"]["properties"]["client_id"]
+        assert prop["exclusiveMinimum"] == 0
+        assert "gt" not in prop
+
+
+
+def test_agent_does_not_execute_repeated_failed_call(tmp_path: Path) -> None:
+    bad_args = '{"client_id": "2.00000002e+09"}'
+    llm = FakeOpenAI(
+        [
+            llm_tool_calls(("c1", "get_client", bad_args)),
+            llm_tool_calls(("c2", "get_client", '{ "client_id" : "2.00000002e+09" }')),
+            llm_text("Не удалось получить данные клиента."),
+        ]
+    )
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        agent = Agent(llm, "m", BankTools(bank_client), audit)  # type: ignore[arg-type]
+        reply, history = agent.chat("Покажи клиента")
+
+    assert reply == "Не удалось получить данные клиента."
+    assert [e["event"] for e in audit.events] == ["tool_call", "tool_error", "tool_error"]
+    assert audit.events[2]["error"] == "RepeatedFailedCall"
+    assert json.loads(history[4]["content"])["error"] == "RepeatedFailedCall"
+
+
+def test_agent_sends_large_ints_in_past_tool_calls_as_strings(tmp_path: Path) -> None:
+    llm = FakeOpenAI(
+        [
+            llm_tool_calls(("c1", "get_client", '{"client_id": 2000000020, "extra": [7, 1000000]}')),
+            llm_text("Готово."),
+        ]
+    )
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        agent = Agent(llm, "m", BankTools(bank_client), audit)  # type: ignore[arg-type]
+        _, history = agent.chat("Покажи клиента")
+
+    sent = llm.requests[1]["messages"][2]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(sent) == {"client_id": "2000000020", "extra": [7, "1000000"]}
+    # История и аудит хранят исходные аргументы, подмена только на отправке в LLM.
+    stored = history[1]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(stored)["client_id"] == 2000000020
+
+
+def test_agent_passes_reasoning_effort_only_when_set(tmp_path: Path) -> None:
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        tools = BankTools(bank_client)
+        default_llm = FakeOpenAI([llm_text("ок")])
+        Agent(default_llm, "m", tools, audit).chat("привет")  # type: ignore[arg-type]
+        none_llm = FakeOpenAI([llm_text("ок")])
+        Agent(none_llm, "m", tools, audit, reasoning_effort="none").chat("привет")  # type: ignore[arg-type]
+
+    assert "reasoning_effort" not in default_llm.requests[0]
+    assert none_llm.requests[0]["reasoning_effort"] == "none"
+
+
+@pytest.mark.parametrize("query", [None, "", "   "])
+def test_find_counterparty_without_query_returns_whole_directory(query: str | None) -> None:
+    directory = [
+        {"counterparty_id": "CP-001", "name": "ООО Альфа", "unp": "200000101", "account": "BY02A"},
+        {"counterparty_id": "CP-002", "name": "ООО Бета", "unp": "200000102", "account": "BY02B"},
+    ]
+    seen_params: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_params.append(dict(request.url.params))
+        return httpx.Response(200, json=directory)
+
+    args: dict[str, Any] = {"client_id": 2000000020}
+    if query is not None:
+        args["query"] = query
+    with make_bank_client(handler) as bank_client:
+        result = BankTools(bank_client).execute("find_counterparty", args)
+
+    assert [cp["name"] for cp in result] == ["ООО Альфа", "ООО Бета"]
+    assert seen_params == [{}]
+
+
+def test_agent_answers_offtopic_without_llm_call(tmp_path: Path) -> None:
+    class OffTopicGuard:
+        def check(self, message: str, history: Any = None) -> TopicDecision:
+            return TopicDecision("offtopic", "тест")
+
+    llm = FakeOpenAI([])
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        agent = Agent(
+            llm, "m", BankTools(bank_client), audit, topic_guard=OffTopicGuard()  # type: ignore[arg-type]
+        )
+        reply, history = agent.chat("напиши рецепт борща")
+
+    assert reply == OFF_TOPIC_REPLY
+    assert llm.requests == []
+    assert [m["role"] for m in history] == ["user", "assistant"]
+    assert [e["event"] for e in audit.events] == ["off_topic"]
