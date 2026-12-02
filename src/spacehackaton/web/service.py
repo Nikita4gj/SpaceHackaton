@@ -37,7 +37,23 @@ from spacehackaton.client import (
     create_bank_http_client,
 )
 from spacehackaton.config import Settings
-from spacehackaton.ui.session import DEFAULT_CLIENT_ID, PendingDraft
+
+DEFAULT_CLIENT_ID = 2000000020
+
+
+@dataclass(frozen=True, slots=True)
+class PendingDraft:
+    """Черновик платежа, ожидающий явного подтверждения человека."""
+
+    client_id: int
+    document_id: int
+    recipient_name: str
+    recipient_unp: str
+    customer_account: str
+    recipient_account: str
+    amount: str
+    purpose: str
+    signer_id: int
 
 
 def format_money(value: Decimal | str | None, currency: str = "BYN") -> str:
@@ -698,7 +714,13 @@ def build_web_service(
             api_key=api_key,
             timeout=cfg.llm_timeout,
         )
-        agent = Agent(llm_client, cfg.llm_model, tools, audit)
+        agent = Agent(
+            llm_client,
+            cfg.llm_model,
+            tools,
+            audit,
+            reasoning_effort=cfg.llm_reasoning_effort,
+        )
 
     return WebBankService(
         settings=cfg,

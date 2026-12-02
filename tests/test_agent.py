@@ -406,3 +406,12 @@ def test_agent_accepts_dict_arguments_and_redacts_invalid_json(tmp_path: Path) -
 
     assert reply == "ОК"
     assert "SECRET" not in (tmp_path / "audit.jsonl").read_text(encoding="utf-8")
+
+
+def test_tool_schema_uses_standard_exclusive_minimum() -> None:
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        tools = BankTools(bank_client)
+        prop = tools.schemas[0]["function"]["parameters"]["properties"]["client_id"]
+        assert prop["exclusiveMinimum"] == 0
+        assert "gt" not in prop
+
