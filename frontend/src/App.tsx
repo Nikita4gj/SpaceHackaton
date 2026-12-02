@@ -357,7 +357,7 @@ export function App() {
               <span className="bm-cell is-teal" />
               <span className="bm-cell is-teal" />
             </span>
-            <span>Бизнес-Банк ИП</span>
+            <span>BanK Ai</span>
           </button>
 
           <div className="desktop-client-switcher">

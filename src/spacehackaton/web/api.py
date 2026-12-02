@@ -1,4 +1,4 @@
-"""FastAPI-приложение веб-интерфейса «Бизнес-Банк ИП»."""
+"""FastAPI-приложение веб-интерфейса «BanK Ai»."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def create_app(
     frontend_dist: Path | None = _DEFAULT_FRONTEND_DIST,
 ) -> FastAPI:
     """Собирает FastAPI-приложение с API-ручками и раздачей собранного React SPA."""
-    app = FastAPI(title="Бизнес-Банк ИП API", version="0.1.0")
+    app = FastAPI(title="BanK Ai API", version="0.1.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
