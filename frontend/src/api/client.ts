@@ -168,6 +168,20 @@ export const apiClient = {
     requestJson<{ reply: string; overview: OverviewData }>(`/api/documents/${id}/cancel`, {
       method: 'POST',
     }),
+  uploadAssistantFile: async (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    const response = await fetch('/api/assistant/files', { method: 'POST', body: form });
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`;
+      try {
+        const payload = (await response.json()) as { detail?: string };
+        if (payload.detail) detail = payload.detail;
+      } catch { /* ignore non-JSON body */ }
+      throw new Error(detail);
+    }
+    return (await response.json()) as { file: { file_id: string; filename: string; size_bytes: number } };
+  },
   sendChat: (message: string) =>
     requestJson<{ reply: string; actions: ChatAction[]; overview: OverviewData }>(
       '/api/assistant/chat',

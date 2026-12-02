@@ -15,9 +15,8 @@ from typing import Any, Final, Literal
 Topic = Literal["bank", "offtopic", "clarify"]
 
 OFF_TOPIC_REPLY: Final = (
-    "Я помогаю только с банковскими вопросами: счета, платежи, документы и "
-    "подписание. Могу проверить остаток, найти платежи за период или "
-    "подготовить черновик платежа. С чего начнём?"
+    "Я помогаю с банковскими задачами и анализом загруженных файлов: "
+    "счета, платежи, документы, PDF, таблицы и отчёты. Что нужно сделать?"
 )
 
 CLARIFY_REPLY: Final = (
@@ -89,6 +88,13 @@ _BANK_WORDS: Final = (
 )
 
 _BANK_WORDS_RE = re.compile("|".join(_BANK_WORDS), re.IGNORECASE)
+_FILE_WORDS_RE = re.compile(
+    r"\b(файл\w*|pdf|docx|xlsx|csv|pptx|таблиц\w*|презентац\w*|" 
+    r"загруз\w*|прочитай|прочт\w*|извлеки|извлеч\w*|" 
+    r"найди\w*[^.?!]{0,30}\b(файл\w*|документ\w*|отчет\w*)|" 
+    r"содержим\w*|страниц\w*|лист\w*)",
+    re.IGNORECASE,
+)
 
 _CODE_RE = re.compile(
     r"(```"
@@ -157,12 +163,15 @@ def classify_topic(
         return TopicDecision("bank", "приветствие или small talk")
 
     has_bank = _has_bank_signal(text)
+    has_file = bool(_FILE_WORDS_RE.search(text))
     has_code = bool(_CODE_RE.search(text))
     has_offtopic = bool(_OFFTOPIC_RE.search(text))
     recent_bank = _recent_is_bank(history)
 
     if has_bank:
         return TopicDecision("bank", "есть банковский признак")
+    if has_file:
+        return TopicDecision("bank", "запрос на работу с загруженным файлом")
     if has_code or has_offtopic:
         if recent_bank:
             return TopicDecision("bank", "продолжение банковского диалога")

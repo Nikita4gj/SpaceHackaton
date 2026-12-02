@@ -12,7 +12,7 @@ from app.schemas.balance import AccountBalanceResponse, BalanceCurrency
 router = APIRouter(prefix="/accounts", tags=["balances"])
 
 # The token value is not verified anywhere yet, but a token must be supplied.
-security = HTTPBearer()
+security = HTTPBearer(auto_error=False)
 
 BELARUS_IBAN_LENGTH = 28
 

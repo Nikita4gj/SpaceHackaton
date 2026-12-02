@@ -137,6 +137,15 @@ export function App() {
     }
   }
 
+  async function handleUploadFile(file: File) {
+    try {
+      const result = await apiClient.uploadAssistantFile(file);
+      await handleSendMessage(`Я загрузил файл «${result.file.filename}». Прочитай его содержимое и кратко объясни, что в нём находится. Если это таблица или отчёт, выдели основные данные.`);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Не удалось загрузить файл');
+    }
+  }
+
   async function handleSendMessage(text: string) {
     setErrorMsg(null);
     setNotice(null);
@@ -330,7 +339,16 @@ export function App() {
                 aria-label="ID клиента"
                 value={clientIdInput}
                 onChange={(e) => setClientIdInput(e.target.value)}
-                className="app-client-input"
+                style={{
+                  height: 32,
+                  width: 140,
+                  borderRadius: 6,
+                  border: '1px solid #2b6673',
+                  background: '#123242',
+                  color: '#ffffff',
+                  padding: '0 8px',
+                  fontSize: 13.5,
+                }}
               />
               <button
                 type="submit"
@@ -367,7 +385,7 @@ export function App() {
           )}
           <button
             type="button"
-            className={`app-api-pill ${isBankOnline ? '' : 'is-offline'}`}
+            className="app-api-pill"
             onClick={() => void refreshData()}
             title={overview?.bank_base_url || 'Проверить подключение к банковскому API'}
           >
@@ -411,7 +429,7 @@ export function App() {
               <strong>{overview.client?.name ?? `Клиент ${overview.active_client_id}`}</strong>
               {isBankOnline ? ` · ${overview.total_balance}` : ''}
             </span>
-            <span style={{ color: isBankOnline ? 'var(--ok-text)' : 'var(--error-text)', fontWeight: 600 }}>
+            <span style={{ color: isBankOnline ? '#0f7572' : '#c4143f', fontWeight: 600 }}>
               {isBankOnline ? 'API онлайн' : 'Нет связи с банком'}
             </span>
           </div>
@@ -550,6 +568,7 @@ export function App() {
         mobileOpen={mobileChatOpen}
         onCloseMobile={() => setMobileChatOpen(false)}
         onSendMessage={handleSendMessage}
+        onUploadFile={handleUploadFile}
         onConfirmDraft={handleConfirmPending}
         onRejectDraft={handleRejectPending}
         onResetChat={handleResetChat}

@@ -1,64 +1,37 @@
-/*
- * «Дневной лофт»: светлое просторное помещение под дневным светом.
- * Основа — побелённая штукатурка, объёмы — белые мягкие листы, акцент — глубокий шалфей.
- * Показ на проекторе в светлом зале: слои разделяются тоном и контуром, а не только тенью.
- * Контент (основной, вторичный текст, пилюли, акцент-как-текст на белом) — контраст ≥ 7:1.
- * Плейсхолдеры и подсказки (--text-tertiary) — ≥ 5.3:1 намеренно: при 7:1 плейсхолдер
- * перестаёт отличаться от введённого текста.
- */
 :root {
-  /* Основа и объёмы */
-  --bg-ground: #ecebe6;
-  --bg-ground-deep: #e2e0d9;
+  --bg-ground: #f5f6f7;
   --bg-surface: #ffffff;
-  --bg-surface-soft: #f5f4f0;
-  --bg-inset: #f1efea;
-  --bg-hover: rgba(29, 36, 32, 0.05);
+  --bg-surface-soft: #f8fafc;
+  --bg-pine: #092938;
+  --bg-pine-hover: #123647;
+  --bg-pine-active: #173848;
+  --bg-chip: #123242;
+  --bg-user-bubble: #ebf4f7;
+  --bg-row-highlight: #e8ebf6;
 
-  /* Чернила */
-  --text-primary: #1d2420;
-  --text-secondary: #3f4842;
-  --text-tertiary: #535b55;
-  --text-on-accent: #ffffff;
+  --text-primary: #0d0e0f;
+  --text-secondary: #555a60;
+  --text-on-pine: #f5f7f7;
+  --text-on-pine-muted: #aec7ce;
 
-  /* Акцент: глубокий шалфей */
-  --accent: #275b49;
-  --accent-hover: #1f4b3c;
-  --accent-soft: #e1ece5;
-  --accent-soft-strong: #cfe1d6;
-  --accent-ring: rgba(39, 91, 73, 0.22);
+  --accent-teal: #0f7572;
+  --accent-teal-strong: #0f7572;
+  --accent-teal-hover: #0b5d5a;
+  --accent-draft: #a85b00;
+  --accent-draft-bg: #a85b00;
+  --accent-error: #c4143f;
 
-  /* Состояния: тонированная плашка + тёмный текст (контраст ≥ 7:1) */
-  --ok-bg: #dfede4;
-  --ok-text: #174d38;
-  --draft-bg: #f6e8d1;
-  --draft-text: #673c05;
-  --draft-wash: #fbf4e8;
-  --error-bg: #f7e2dd;
-  --error-text: #7a2218;
-  --error-solid: #a6362a;
-
-  /* Контуры */
-  --line: #dedbd3;
-  --line-soft: #e9e7e1;
-  --line-strong: #cfcbc2;
-
-  /* Мягкая рассеянная тень со смещением + тонкий контур для проектора */
-  --shadow-sheet: 0 1px 2px rgba(29, 36, 32, 0.05), 0 12px 32px -16px rgba(29, 36, 32, 0.24);
-  --shadow-float: 0 2px 4px rgba(29, 36, 32, 0.05), 0 24px 48px -24px rgba(29, 36, 32, 0.32);
-  --shadow-pressed: 0 1px 2px rgba(29, 36, 32, 0.08), 0 4px 10px -6px rgba(29, 36, 32, 0.22);
+  --border-subtle: #dde2e6;
+  --border-card: #d5dce0;
+  --border-pine: #194748;
 
   --font-sans: 'Noto Sans', 'Cantarell', system-ui, sans-serif;
   --font-display: 'Cantarell', 'Noto Sans', system-ui, sans-serif;
   --font-mono: 'Noto Sans Mono', monospace;
 
-  --radius-sheet: 24px;
-  --radius-card: 20px;
-  --radius-control: 12px;
-  --radius-inner: 14px;
+  --radius-card: 10px;
+  --radius-control: 8px;
   --radius-pill: 999px;
-
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 *,
@@ -74,27 +47,18 @@ body {
   background-color: var(--bg-ground);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 15px;
-  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;
-  caret-color: var(--accent);
 }
 
 ::selection {
-  background: var(--accent-soft-strong);
-  color: var(--text-primary);
+  background: rgba(15, 117, 114, 0.22);
+  color: #092938;
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-teal);
   outline-offset: 2px;
-}
-
-a {
-  color: var(--accent);
-  text-underline-offset: 0.18em;
-  text-decoration-thickness: 1px;
 }
 
 .sr-only {
@@ -109,14 +73,9 @@ a {
   border: 0;
 }
 
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
-}
-
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -124,12 +83,10 @@ a {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--line-strong);
+  background: #c5cfd6;
   border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: #b5b0a5;
+  background: #9aa8b2;
 }

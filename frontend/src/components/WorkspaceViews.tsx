@@ -1,7 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
-  ArrowRight,
   Check,
   ChevronsUpDown,
   Copy,
@@ -68,14 +67,14 @@ export function OverviewView({ overview, onOpenDocument, onNavigate }: OverviewP
           overview.accounts.map((acc) => (
             <div key={acc.account_number} className="account-card-box">
               <div className="account-card-top">
-                <span className="account-label">
+                <span style={{ fontSize: 16, fontWeight: 500, color: '#101111' }}>
                   {acc.short_label}
                 </span>
                 <span className="badge-pill-inner" style={{ width: 'auto', padding: '0 12px', fontSize: 13 }}>
                   {acc.status}
                 </span>
               </div>
-              <p className="account-balance-figure">
+              <p className="account-balance-figure" style={{ fontSize: 29 }}>
                 {acc.balance_formatted}
               </p>
               <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--text-secondary)' }}>
@@ -95,14 +94,13 @@ export function OverviewView({ overview, onOpenDocument, onNavigate }: OverviewP
             style={{ height: 32, fontSize: 13 }}
             onClick={() => onNavigate('/documents')}
           >
-            Все документы
-            <ArrowRight size={15} strokeWidth={2} aria-hidden="true" />
+            Все документы →
           </button>
         </div>
 
         <div className="docs-toolbar">
           <label className="search-box">
-            <Search size={15} strokeWidth={2} />
+            <Search size={15} strokeWidth={2} color="#676c6f" />
             <input
               type="search"
               aria-label="Поиск документа"
@@ -206,8 +204,7 @@ export function OverviewView({ overview, onOpenDocument, onNavigate }: OverviewP
             style={{ height: 32, fontSize: 13 }}
             onClick={() => onNavigate('/audit')}
           >
-            Полный журнал
-            <ArrowRight size={15} strokeWidth={2} aria-hidden="true" />
+            Полный журнал →
           </button>
         </div>
         {visibleAudit.length === 0 ? (
@@ -228,7 +225,7 @@ export function OverviewView({ overview, onOpenDocument, onNavigate }: OverviewP
                     className="audit-col-status"
                     style={{
                       fontWeight: 600,
-                      color: ev.status === 'OK' ? 'var(--ok-text)' : ev.status === 'ERR' ? 'var(--error-text)' : 'var(--draft-text)',
+                      color: ev.status === 'OK' ? '#0f7572' : ev.status === 'ERR' ? '#c4143f' : '#9e5400',
                     }}
                   >
                     {ev.status}
@@ -281,7 +278,7 @@ export function AccountsView({ overview, onQuickCreatePayment }: AccountsViewPro
           overview.accounts.map((acc) => (
             <div key={acc.account_number} className="account-card-box">
               <div className="account-card-top">
-                <span className="account-label">{acc.short_label}</span>
+                <span style={{ fontWeight: 600, fontSize: 16 }}>{acc.short_label}</span>
                 <span className="badge-pill-inner" style={{ width: 'auto', padding: '0 12px', fontSize: 12.5 }}>
                   {acc.status}
                 </span>
@@ -750,7 +747,7 @@ export function CounterpartiesView({
           Контрагенты
         </h1>
         <label className="search-box" style={{ maxWidth: 280 }}>
-          <Search size={15} strokeWidth={2} />
+          <Search size={15} strokeWidth={2} color="#676c6f" />
           <input
             type="search"
             placeholder="Название или УНП..."
@@ -848,7 +845,7 @@ export function AuditView({ events }: { events: AuditEventItem[] }) {
                     className="audit-col-status"
                     style={{
                       fontWeight: 600,
-                      color: ev.status === 'OK' ? 'var(--ok-text)' : ev.status === 'ERR' ? 'var(--error-text)' : 'var(--draft-text)',
+                      color: ev.status === 'OK' ? '#0f7572' : ev.status === 'ERR' ? '#c4143f' : '#9e5400',
                     }}
                   >
                     {ev.status}

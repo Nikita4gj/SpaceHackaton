@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -176,6 +176,22 @@ def create_app(
     @app.get("/api/audit")
     def audit_feed(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
         return {"events": state.get_audit_feed(limit=limit)}
+
+    @app.post("/api/assistant/files")
+    async def upload_assistant_file(file: UploadFile = File(...)) -> dict[str, Any]:
+        """Загрузить файл в закрытую рабочую область инструментов агента."""
+        try:
+            content = await file.read(20 * 1024 * 1024 + 1)
+            result = state.tools.file_tools.add_file(file.filename or "uploaded_file", content)
+            return {"file": result, "message": "Файл загружен. Агент может прочитать его через list_files/read_file."}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            await file.close()
+
+    @app.get("/api/assistant/files")
+    def list_assistant_files() -> dict[str, Any]:
+        return state.tools.file_tools.list_files()
 
     @app.post("/api/assistant/chat")
     def assistant_chat(body: ChatRequest) -> dict[str, Any]:

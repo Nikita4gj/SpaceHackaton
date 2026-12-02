@@ -56,16 +56,6 @@ class PendingDraft:
     signer_id: int
 
 
-# prepare_payment пишет в документ числовой код ISO 4217 ("933"), а документы банка — буквенный
-# ("BYN"). В интерфейсе показываем буквенный, иначе сумма выглядит как «1 200,00 933».
-_ISO_NUMERIC_TO_ALPHA = {"933": "BYN", "643": "RUB", "840": "USD", "978": "EUR"}
-
-
-def display_currency(code: str | None) -> str:
-    cleaned = (code or "").strip().upper()
-    return _ISO_NUMERIC_TO_ALPHA.get(cleaned, cleaned) or "BYN"
-
-
 def format_money(value: Decimal | str | None, currency: str = "BYN") -> str:
     """Форматирует денежную сумму с табличным разделителем тысяч."""
     if value is None:
@@ -100,7 +90,7 @@ def serialize_document(doc: Document) -> dict[str, Any]:
     view: DocumentView = to_view(doc)
     attrs = view.attributes
     status_label, status_kind = _status_meta(doc)
-    currency = display_currency(view.currency)
+    currency = view.currency or "BYN"
     amount_str = f"{view.amount:.2f}" if view.amount is not None else "0.00"
     doc_date = attrs.get(ATTR_DOC_DATE) or (
         view.doc_date.strftime("%d.%m.%Y") if view.doc_date else ""
@@ -225,6 +215,7 @@ class WebBankService:
         if client_id < 1:
             raise ValueError("client_id должен быть положительным целым числом")
         self.active_client_id = client_id
+        self.tools.set_client_scope(client_id)
         self.pending_draft = None
         return self.get_overview()
 
@@ -555,7 +546,7 @@ class WebBankService:
                 "actions": [
                     {
                         "type": "navigate",
-                        "label": f"Открыть платёж #{document_id}",
+                        "label": f"Открыть платёж #{document_id} →",
                         "path": f"/documents/{document_id}",
                         "document_id": document_id,
                     }
@@ -590,7 +581,7 @@ class WebBankService:
                 "actions": [
                     {
                         "type": "navigate",
-                        "label": f"Открыть черновик #{target_id}",
+                        "label": f"Черновики (/documents/{target_id}) →",
                         "path": f"/documents/{target_id}",
                         "document_id": target_id,
                     }
@@ -628,7 +619,7 @@ class WebBankService:
                 actions.append(
                     {
                         "type": "navigate",
-                        "label": f"Открыть документ #{doc_id}",
+                        "label": f"Перейти в /documents/{doc_id} →",
                         "path": f"/documents/{doc_id}",
                         "document_id": doc_id,
                     }
@@ -637,7 +628,7 @@ class WebBankService:
                 actions.append(
                     {
                         "type": "navigate",
-                        "label": "Открыть реестр документов",
+                        "label": "Открыть реестр документов →",
                         "path": "/documents",
                     }
                 )
@@ -645,7 +636,7 @@ class WebBankService:
                 actions.append(
                     {
                         "type": "navigate",
-                        "label": "Открыть контрагентов",
+                        "label": "Открыть контрагентов →",
                         "path": "/counterparties",
                     }
                 )
@@ -702,7 +693,8 @@ def build_web_service(
 ) -> WebBankService:
     """Создаёт WebBankService с прямым подключением к реальному банковскому API и LLM."""
     cfg = settings or Settings()
-    audit = AuditLogger(audit_path or cfg.audit_log_path)
+    resolved_audit_path = audit_path or cfg.audit_log_path
+    audit = AuditLogger(resolved_audit_path)
 
     if bank_client is None:
         http_client = create_bank_http_client(
@@ -714,7 +706,8 @@ def build_web_service(
     else:
         resolved_bank = bank_client
 
-    tools = BankTools(resolved_bank)
+    tools = BankTools(resolved_bank, workspace_dir=resolved_audit_path.parent / "uploads")
+    tools.set_client_scope(DEFAULT_CLIENT_ID)
 
     api_key = cfg.llm_api_key.get_secret_value().strip()
     agent: Agent | None = None

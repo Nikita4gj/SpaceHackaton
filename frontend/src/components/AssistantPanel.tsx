@@ -1,12 +1,5 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent,
-} from 'react';
-import { ArrowRight, RotateCcw, Send, X } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import { Paperclip, RotateCcw, Send } from 'lucide-react';
 import type { ChatAction, ChatMessage, PendingDraftInfo } from '../api/client';
 import { ChatMarkdown } from './ChatMarkdown';
 import { PanelResizeHandle } from './PanelResizeHandle';
@@ -27,6 +20,7 @@ interface AssistantPanelProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onSendMessage: (text: string) => Promise<void>;
+  onUploadFile: (file: File) => Promise<void>;
   onConfirmDraft: () => Promise<void>;
   onRejectDraft: () => Promise<void>;
   onResetChat: () => Promise<void>;
@@ -34,55 +28,6 @@ interface AssistantPanelProps {
   width: number;
   onWidthPreview: (px: number) => void;
   onWidthCommit: (px: number) => void;
-}
-
-interface DraftConfirmCardProps {
-  draft: PendingDraftInfo;
-  confirming: boolean;
-  onConfirm: () => Promise<void>;
-  onReject: () => Promise<void>;
-}
-
-/** Черновик, ждущий явного решения человека: сумма и получатель видны до кнопок. */
-function DraftConfirmCard({ draft, confirming, onConfirm, onReject }: DraftConfirmCardProps) {
-  return (
-    <div className="chat-draft">
-      <div className="chat-draft-head">
-        <span>Черновик #{draft.document_id}</span>
-        <span className="status-badge is-draft">Ждёт подтверждения</span>
-      </div>
-      <div className="chat-draft-amount">{draft.amount_formatted}</div>
-      <dl className="chat-draft-facts">
-        <dt>Получатель</dt>
-        <dd>
-          {draft.recipient_name}
-          {draft.recipient_unp ? `, УНП ${draft.recipient_unp}` : ''}
-        </dd>
-        <dt>Назначение</dt>
-        <dd>{draft.purpose || '—'}</dd>
-        <dt>Счёт списания</dt>
-        <dd className="is-mono">{draft.customer_account}</dd>
-      </dl>
-      <div className="chat-actions-row">
-        <button
-          type="button"
-          className="btn-primary"
-          disabled={confirming}
-          onClick={() => void onConfirm()}
-        >
-          {confirming ? 'Отправка…' : 'Подтвердить'}
-        </button>
-        <button
-          type="button"
-          className="btn-secondary"
-          disabled={confirming}
-          onClick={() => void onReject()}
-        >
-          Отменить
-        </button>
-      </div>
-    </div>
-  );
 }
 
 export function AssistantPanel({
@@ -95,6 +40,7 @@ export function AssistantPanel({
   mobileOpen,
   onCloseMobile,
   onSendMessage,
+  onUploadFile,
   onConfirmDraft,
   onRejectDraft,
   onResetChat,
@@ -104,61 +50,19 @@ export function AssistantPanel({
   onWidthCommit,
 }: AssistantPanelProps) {
   const [input, setInput] = useState('');
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const threadRef = useRef<HTMLDivElement>(null);
 
-  // Поле растёт по тексту до max-height из CSS, дальше прокручивается.
-  // field-sizing: content делает то же в новых браузерах; это — для остальных.
-  useLayoutEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    // Пустое поле — одна строка из CSS: иначе высоту раздувает перенос плейсхолдера.
-    if (input) el.style.height = `${el.scrollHeight}px`;
-  }, [input]);
-
-  // Новый ответ или индикатор «думает» должны быть видны без ручной прокрутки.
-  // При открытии страницы — сразу вниз, дальше — плавно.
-  const scrolledOnce = useRef(false);
-  useEffect(() => {
-    const el = threadRef.current;
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: scrolledOnce.current ? 'smooth' : 'auto' });
-    if (messages.length > 0) scrolledOnce.current = true;
-  }, [messages.length, sending, pendingDraft?.document_id]);
-
-  async function submit() {
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
     const trimmed = input.trim();
     if (!trimmed || sending) return;
     setInput('');
     await onSendMessage(trimmed);
   }
 
-  function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    void submit();
-  }
-
-  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    // Enter — отправить, Shift+Enter — перенос строки; во время набора через IME Enter не трогаем.
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      void submit();
-    }
-  }
-
   function handleActionClick(action: ChatAction) {
     onNavigate(action.path);
     onCloseMobile();
   }
-
-  const draftShownInThread =
-    pendingDraft !== null &&
-    messages.some(
-      (m, i) =>
-        m.role === 'assistant' &&
-        (m.document_id === pendingDraft.document_id || i === messages.length - 1)
-    );
 
   return (
     <aside
@@ -169,62 +73,65 @@ export function AssistantPanel({
       <div className="assistant-top">
         <div>
           <h2 className="section-heading">AI-Ассистент</h2>
-          <div className="assistant-model">{llmConfigured ? llmModel : 'LLM не настроен'}</div>
+          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+            {llmConfigured ? llmModel : 'LLM не настроен'}
+          </div>
         </div>
-        <div className="assistant-top-actions">
-          <span className="contour-pill-inner">Защищённый контур</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span className="contour-pill-inner" style={{ padding: '0 10px', width: 'auto' }}>
+            Защищённый контур
+          </span>
           {messages.length > 0 && (
             <button
               type="button"
-              className="assistant-icon-btn"
+              className="btn-secondary"
+              style={{ height: 26, padding: '0 8px' }}
               title="Очистить диалог"
-              aria-label="Очистить диалог"
               onClick={() => void onResetChat()}
             >
-              <RotateCcw size={15} />
+              <RotateCcw size={13} />
             </button>
           )}
           {mobileOpen && (
             <button
               type="button"
-              className="assistant-icon-btn"
-              title="Закрыть ассистента"
-              aria-label="Закрыть ассистента"
+              className="btn-secondary"
+              style={{ height: 28, padding: '0 10px', fontSize: 12.5 }}
               onClick={onCloseMobile}
             >
-              <X size={16} />
+              Закрыть
             </button>
           )}
         </div>
       </div>
 
-      <div className="assistant-thread" ref={threadRef} aria-live="polite">
+      <div className="assistant-thread">
         {messages.length === 0 && !sending && (
-          <div className="assistant-empty">
-            <p>
-              Спросите про счета, платежи или контрагентов. Ассистент сходит в банковское API,
-              покажет, откуда взял данные, и подготовит черновик — отправка только после вашего
-              подтверждения.
+          <div className="chat-card-assistant">
+            <p className="chat-body-text" style={{ color: 'var(--text-secondary)' }}>
+              Задайте вопрос по счетам, платежам или контрагентам — ассистент вызовет инструменты
+              банковского API и вернёт ссылки на документы.
             </p>
-            {QUICK_PROMPTS.map((q) => (
-              <button
-                key={q}
-                type="button"
-                className="quick-prompt"
-                disabled={!llmConfigured}
-                onClick={() => void onSendMessage(q)}
-              >
-                {q}
-              </button>
-            ))}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {QUICK_PROMPTS.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  className="nav-action-pill"
+                  style={{ justifyContent: 'flex-start', textAlign: 'left', borderRadius: 8 }}
+                  onClick={() => void onSendMessage(q)}
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
         {messages.map((msg, idx) => {
-          const isLatest = idx === messages.length - 1;
           if (msg.role === 'user') {
             return (
-              <div key={`u-${idx}`} className={`chat-bubble-user${isLatest ? ' chat-enter' : ''}`}>
+              <div key={`u-${idx}`} className="chat-bubble-user">
                 {msg.content}
               </div>
             );
@@ -233,69 +140,126 @@ export function AssistantPanel({
           const isPendingCard =
             pendingDraft !== null &&
             ((msg.document_id !== undefined && msg.document_id === pendingDraft.document_id) ||
-              isLatest);
+              idx === messages.length - 1);
 
           return (
-            <div key={`a-${idx}`} className={`chat-card-assistant${isLatest ? ' chat-enter' : ''}`}>
+            <div key={`a-${idx}`} className="chat-card-assistant">
               <ChatMarkdown text={msg.content} />
 
               {isPendingCard && pendingDraft && (
-                <DraftConfirmCard
-                  draft={pendingDraft}
-                  confirming={confirming}
-                  onConfirm={onConfirmDraft}
-                  onReject={onRejectDraft}
-                />
+                <div
+                  style={{
+                    borderTop: '1px solid var(--border-subtle)',
+                    paddingTop: 10,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                    Черновик #{pendingDraft.document_id}: {pendingDraft.recipient_name} ·{' '}
+                    <strong>{pendingDraft.amount_formatted}</strong>
+                  </div>
+                  <div className="chat-actions-row">
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={confirming}
+                      onClick={() => void onConfirmDraft()}
+                    >
+                      {confirming ? 'Отправка...' : 'Подтвердить'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={confirming}
+                      onClick={() => void onRejectDraft()}
+                    >
+                      Отменить
+                    </button>
+                  </div>
+                </div>
               )}
 
-              {msg.actions?.map((action, aIdx) => (
-                <button
-                  key={aIdx}
-                  type="button"
-                  className="nav-action-pill"
-                  onClick={() => handleActionClick(action)}
-                >
-                  {action.label}
-                  <ArrowRight size={14} strokeWidth={2} aria-hidden="true" />
-                </button>
-              ))}
+              {msg.actions &&
+                msg.actions.map((action, aIdx) => (
+                  <button
+                    key={aIdx}
+                    type="button"
+                    className="nav-action-pill"
+                    onClick={() => handleActionClick(action)}
+                  >
+                    {action.label}
+                  </button>
+                ))}
             </div>
           );
         })}
 
-        {pendingDraft && !draftShownInThread && (
-          <div className="chat-card-assistant chat-enter">
-            <DraftConfirmCard
-              draft={pendingDraft}
-              confirming={confirming}
-              onConfirm={onConfirmDraft}
-              onReject={onRejectDraft}
-            />
-          </div>
-        )}
+        {pendingDraft &&
+          !messages.some(
+            (m, i) =>
+              m.role === 'assistant' &&
+              (m.document_id === pendingDraft.document_id || i === messages.length - 1)
+          ) && (
+            <div className="chat-card-assistant">
+              <p className="chat-body-text">
+                Подготовлен черновик #{pendingDraft.document_id} на{' '}
+                <strong>{pendingDraft.amount_formatted}</strong> ({pendingDraft.recipient_name}).
+              </p>
+              <div className="chat-actions-row">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={confirming}
+                  onClick={() => void onConfirmDraft()}
+                >
+                  Подтвердить
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={confirming}
+                  onClick={() => void onRejectDraft()}
+                >
+                  Отменить
+                </button>
+              </div>
+            </div>
+          )}
 
         {sending && (
-          <div className="chat-thinking chat-enter" role="status">
-            <span className="thinking-dots" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
-            Собираю данные в банке…
+          <div className="chat-card-assistant">
+            <p className="chat-body-text" style={{ color: 'var(--text-secondary)' }}>
+              Обращение к инструментам банка и LLM…
+            </p>
           </div>
         )}
       </div>
 
-      <form className="assistant-form" onSubmit={handleSubmit}>
-        <textarea
-          ref={inputRef}
-          className="assistant-input"
-          rows={1}
+      <form className="assistant-form" onSubmit={(e) => void handleSubmit(e)}>
+        <label className="assistant-send-btn" title="Загрузить файл" style={{ cursor: sending ? 'not-allowed' : 'pointer' }}>
+          <Paperclip size={15} strokeWidth={2} />
+          <input
+            type="file"
+            aria-label="Загрузить файл для анализа"
+            accept=".pdf,.docx,.xlsx,.csv,.txt,.md,.json,.pptx"
+            disabled={sending}
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void onUploadFile(file);
+              e.currentTarget.value = '';
+            }}
+          />
+        </label>
+        <input
+          type="text"
           aria-label="Запрос ассистенту"
-          placeholder="Спросите про счета или платежи…"
+          placeholder="Запрос ассистенту..."
           value={input}
+          disabled={sending}
           onChange={(e) => setInput(e.target.value)}
-          onKeyDown={handleKeyDown}
         />
         <button
           type="submit"
@@ -303,10 +267,9 @@ export function AssistantPanel({
           aria-label="Отправить запрос"
           disabled={sending || !input.trim()}
         >
-          <Send size={16} strokeWidth={2} />
+          <Send size={15} strokeWidth={2} />
         </button>
       </form>
-      <p className="assistant-form-hint">Enter — отправить · Shift+Enter — новая строка</p>
     </aside>
   );
 }

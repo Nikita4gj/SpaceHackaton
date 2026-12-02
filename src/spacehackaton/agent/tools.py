@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
+from spacehackaton.agent.file_tools import FileInfoArgs, FileTools, ReadFileArgs, SearchFilesArgs
 from spacehackaton.agent.analytics import (
     check_funds,
     compare_periods,
@@ -60,6 +62,12 @@ from spacehackaton.client import (
 )
 
 _JSON_ADAPTER: TypeAdapter[Any] = TypeAdapter(Any)
+
+
+class _EmptyFileArgs(BaseModel):
+    """Инструмент без аргументов."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class ToolArgumentError(ValueError):
@@ -129,12 +137,20 @@ def _country_from_iban(iban: str | None) -> str | None:
 class BankTools:
     """Адаптер между вызовами инструментов LLM и методами BankClient."""
 
-    def __init__(self, bank_client: BankClient, *, allow_sign: bool = False) -> None:
+    def __init__(self, bank_client: BankClient, *, allow_sign: bool = False, workspace_dir: Path | None = None) -> None:
         self._bank_client = bank_client
         self._allow_sign = allow_sign
+        self._workspace_root = Path(workspace_dir or (Path.cwd() / "data" / "uploads")).resolve()
+        self.file_tools = FileTools(self._workspace_root)
         specs = self._build_specs()
         self._tools: dict[str, _ToolSpec] = {spec.name: spec for spec in specs}
         self.schemas: list[dict[str, Any]] = [_to_openai_schema(spec) for spec in specs]
+
+    def set_client_scope(self, client_id: int) -> None:
+        """Изолирует загруженные файлы по активному клиенту банка."""
+        if client_id < 1:
+            raise ValueError("client_id должен быть положительным целым числом")
+        self.file_tools = FileTools(self._workspace_root / str(client_id))
 
     def _build_specs(self) -> list[_ToolSpec]:
         specs = [
@@ -249,6 +265,39 @@ class BankTools:
                 description="Объяснение статуса документа и проверка обязательных реквизитов.",
                 params_model=ExplainDocumentArgs,
                 handler=lambda p: explain_document(self._bank_client, p),
+            ),
+            _ToolSpec(
+                name="list_files",
+                description=(
+                    "Показать файлы, которые пользователь загрузил в рабочую область: PDF, DOCX, XLSX, CSV, TXT, MD, JSON и PPTX. "
+                    "Сначала вызывай этот инструмент, чтобы получить file_id перед чтением или поиском."
+                ),
+                params_model=_EmptyFileArgs,
+                handler=lambda p: self.file_tools.list_files(),
+            ),
+            _ToolSpec(
+                name="read_file",
+                description=(
+                    "Извлечь текст из загруженного файла по file_id. Поддерживает PDF (страницы), DOCX (текст и таблицы), "
+                    "XLSX (листы и строки), CSV, TXT, Markdown, JSON и PPTX (слайды). Для больших файлов читай по страницам/слайдам или лимиту."
+                ),
+                params_model=ReadFileArgs,
+                handler=lambda p: self.file_tools.read_file(p.file_id, p.page, p.max_chars),
+            ),
+            _ToolSpec(
+                name="search_files",
+                description=(
+                    "Найти точную фразу или ключевые слова внутри загруженных документов. Возвращает фрагменты с контекстом и file_id. "
+                    "Используй перед read_file, если пользователь спрашивает, где в документах упоминается тема."
+                ),
+                params_model=SearchFilesArgs,
+                handler=lambda p: self.file_tools.search_files(p.query, p.file_id, p.max_results),
+            ),
+            _ToolSpec(
+                name="get_file_info",
+                description="Получить имя, формат и размер загруженного файла по file_id.",
+                params_model=FileInfoArgs,
+                handler=lambda p: self.file_tools.file_info(p.file_id),
             ),
             _ToolSpec(
                 name="prepare_payment",
@@ -416,5 +465,8 @@ class BankTools:
         except ValidationError as exc:
             raise ToolArgumentError(str(exc)) from exc
 
-        result = spec.handler(validated)
+        try:
+            result = spec.handler(validated)
+        except ValueError as exc:
+            raise ToolArgumentError(str(exc)) from exc
         return _JSON_ADAPTER.dump_python(result, mode="json")

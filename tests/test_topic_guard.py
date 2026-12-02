@@ -35,3 +35,8 @@ def test_short_confirmation_passes_in_web_context() -> None:
     # В вебе сообщение всегда идёт с префиксом, поэтому «подтверждаю» не считается
     # «слишком коротким запросом без контекста».
     assert classify_topic(WEB_PREFIX + "подтверждаю").topic == "bank"
+
+
+def test_file_requests_reach_agent() -> None:
+    assert classify_topic("Прочитай загруженный PDF и сделай краткое содержание").topic == "bank"
+    assert classify_topic("Найди в таблице строку с оплатой аренды").topic == "bank"
