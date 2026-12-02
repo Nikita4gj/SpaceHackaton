@@ -10,5 +10,10 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["*"]
     database_url: str = "postgresql+psycopg://admin:admin@localhost:5432/bank"
 
+    USER_TOKEN: str = "CHANGE_ME_IN_PROD"
 
 settings = Settings()
+
+
+def validate_token(token: str):
+    return token == settings.USER_TOKEN

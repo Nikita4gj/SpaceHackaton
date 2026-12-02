@@ -7,6 +7,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
 from app.api.v1.document_mapper import document_to_response
+from app.core.config import validate_token
 from app.db.database import get_db
 from app.db.tables import Payment, PaymentStatus
 from app.repositories.company import CompanyRepository
@@ -111,7 +112,11 @@ def sign_client_document(
     x_request_id: str = Header(alias="X-Request-ID"),
     idempotency_key: str = Header(alias="X-Idempotency-Key"),
 ) -> DocumentResponse:
-    token = credentials.credentials
+    if not validate_token(credentials.credentials):
+        raise HTTPException(
+            status_code=401,
+            detail="Bad token",
+        )
     response.headers["X-Request-ID"] = x_request_id
 
     try:
