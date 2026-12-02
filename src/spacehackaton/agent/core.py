@@ -7,6 +7,11 @@ from openai import OpenAI, OpenAIError
 
 from spacehackaton.agent.prompts import SYSTEM_PROMPT
 from spacehackaton.agent.tools import BankTools, ToolArgumentError
+from spacehackaton.agent.topic_guard import (
+    CLARIFY_REPLY,
+    OFF_TOPIC_REPLY,
+    TopicGuard,
+)
 from spacehackaton.audit import AuditEventType, AuditLogger
 from spacehackaton.client import BankApiException
 
@@ -30,6 +35,7 @@ class Agent:
         system_prompt: str = SYSTEM_PROMPT,
         max_steps: int = DEFAULT_MAX_STEPS,
         temperature: float = 0.0,
+        topic_guard: TopicGuard | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps должен быть >= 1")
@@ -40,6 +46,7 @@ class Agent:
         self._system_prompt = system_prompt
         self._max_steps = max_steps
         self._temperature = temperature
+        self._topic_guard = topic_guard or TopicGuard()
 
     def chat(
         self,
@@ -51,6 +58,21 @@ class Agent:
         Возвращает кортеж ``(финальный_ответ, обновлённая_история)`` без
         мутации переданного списка ``history``.
         """
+        decision = self._topic_guard.check(user_message, history)
+        if decision.topic in ("offtopic", "clarify"):
+            reply = (
+                OFF_TOPIC_REPLY if decision.topic == "offtopic" else CLARIFY_REPLY
+            )
+            self._audit.log(
+                AuditEventType.OFF_TOPIC,
+                topic=decision.topic,
+                reason=decision.reason,
+            )
+            messages = list(history) if history is not None else []
+            messages.append({"role": "user", "content": user_message})
+            messages.append({"role": "assistant", "content": reply})
+            return reply, messages
+
         messages: list[dict[str, Any]] = list(history) if history is not None else []
         messages.append({"role": "user", "content": user_message})
 
