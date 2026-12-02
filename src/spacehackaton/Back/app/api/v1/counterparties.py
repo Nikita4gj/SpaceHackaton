@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
+from app.core.config import validate_token
 from app.db.database import get_db
 from app.db.tables import Counterparty
 from app.repositories.company import CompanyRepository
@@ -44,7 +45,11 @@ def get_client_counterparties(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     x_request_id: UUID = Header(alias="X-Request-ID"),
 ) -> list[CounterpartyResponse]:
-    token = credentials.credentials
+    if not validate_token(credentials.credentials):
+        raise HTTPException(
+            status_code=401,
+            detail="Bad token",
+        )
 
     try:
         parsed_id = int(client_id)

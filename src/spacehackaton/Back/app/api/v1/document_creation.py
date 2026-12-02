@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import validate_token
 from app.db.database import get_db
 from app.db.tables import Payment
 from app.repositories.company import CompanyRepository
@@ -53,6 +54,7 @@ def _create_draft(
         try:
             db.commit()
         except IntegrityError:
+            print("Integrity error")
             db.rollback()
             continue
 
@@ -93,7 +95,11 @@ def create_client_document(
     x_request_id: UUID = Header(alias="X-Request-ID"),
     idempotency_key: UUID = Header(alias="X-Idempotency-Key"),
 ) -> DocumentCreatedResponse:
-    token = credentials.credentials
+    if not validate_token(credentials.credentials):
+        raise HTTPException(
+            status_code=401,
+            detail="Bad token",
+        )
 
     try:
         parsed_id = int(client_id)

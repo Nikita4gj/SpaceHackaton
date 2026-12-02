@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
+from app.core.config import validate_token
 from app.db.database import get_db
 from app.repositories.account import AccountRepository
 from app.schemas.balance import AccountBalanceResponse, BalanceCurrency
@@ -70,12 +71,13 @@ def _unauthorized(detail: str) -> HTTPException:
 def get_account_balance(
     accountNumber: str,
     db: Session = Depends(get_db),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    credentials: HTTPAuthorizationCredentials = Depends(security),
     x_request_id: str = Header(alias="X-Request-ID"),
 ) -> AccountBalanceResponse:
-    if credentials is None or not credentials.credentials:
-        raise _unauthorized(
-            "В запросе отсутствует токен авторизации"
+    if not validate_token(credentials.credentials):
+        raise HTTPException(
+            status_code=401,
+            detail="Bad token",
         )
 
     normalized = accountNumber.strip().upper()
