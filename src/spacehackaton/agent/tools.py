@@ -8,6 +8,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from spacehackaton.agent.analytics import (
@@ -48,6 +49,7 @@ from spacehackaton.agent.tool_schemas import (
     GetBalanceArgs,
     GetClientArgs,
     GetDocumentsArgs,
+    GetExchangeRateArgs,
     PreparePaymentArgs,
     SearchDocumentsArgs,
     SignDocumentArgs,
@@ -261,6 +263,15 @@ class BankTools:
                 params_model=PreparePaymentArgs,
                 handler=self._prepare_payment,
             ),
+            _ToolSpec(
+                name="get_exchange_rate",
+                description=(
+                    "Курс валюты Нацбанка РБ к BYN. Вызывай, когда спрашивают "
+                    "про курс, доллар, евро или российский рубль."
+                ),
+                params_model=GetExchangeRateArgs,
+                handler=self._get_exchange_rate,
+            ),
         ]
         if self._allow_sign:
             specs.insert(
@@ -461,6 +472,27 @@ class BankTools:
             "requested_amount": f"{amount:.2f}",
             "accounts": checked,
             "alternatives": alternatives,
+        }
+
+    def _get_exchange_rate(self, params: GetExchangeRateArgs) -> dict[str, Any]:
+        url = f"https://api.nbrb.by/exrates/rates/{params.currency}"
+        query: dict[str, str] = {"parammode": "2"}
+        if params.date and params.date != "today":
+            query["ondate"] = params.date
+
+        try:
+            response = httpx.get(url, params=query, timeout=5)
+            response.raise_for_status()
+            data = response.json()
+            rate = data["Cur_OfficialRate"]
+        except Exception as exc:
+            return {"error": f"НБРБ недоступен: {exc}"}
+
+        return {
+            "currency": data.get("Cur_Abbreviation", params.currency),
+            "nominal": data.get("Cur_Scale", 1),
+            "rate": rate,
+            "date": str(data.get("Date", ""))[:10],
         }
 
     def execute(self, name: str, args: dict[str, Any]) -> Any:
