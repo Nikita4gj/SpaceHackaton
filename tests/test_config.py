@@ -48,6 +48,8 @@ def test_settings_reads_env_and_masks_secrets(monkeypatch: pytest.MonkeyPatch) -
         {"bank_timeout": float("nan")},
         {"llm_timeout": 0.0},
         {"llm_timeout": float("inf")},
+        {"audit_log_path": ""},
+        {"audit_log_path": "   "},
     ],
 )
 def test_settings_rejects_invalid_values(overrides: dict[str, object]) -> None:
