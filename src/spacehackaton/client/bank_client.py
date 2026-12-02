@@ -66,13 +66,15 @@ def create_bank_http_client(
             "ClientError",
             "Некорректная конфигурация HTTP-клиента: base_url должен содержать http/https и хост",
         )
+    if parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+        raise BankApiException.make(
+            CLIENT_ERROR_STATUS,
+            "ClientError",
+            "Некорректная конфигурация HTTP-клиента: base_url не должен содержать path, query или fragment",
+        )
 
     cleaned_token = jwt_token.strip() if isinstance(jwt_token, str) else ""
-    if (
-        not cleaned_token
-        or not cleaned_token.isascii()
-        or any(c in cleaned_token for c in "\r\n\x00")
-    ):
+    if not cleaned_token or not all(33 <= ord(c) <= 126 for c in cleaned_token):
         raise BankApiException.make(
             CLIENT_ERROR_STATUS,
             "ClientError",
@@ -142,7 +144,7 @@ class BankClient:
         return self._request(
             "GET",
             f"/api/v1/clients/{cid}/counterparties",
-            params=params,
+            params=params or None,
             response_type=COUNTERPARTIES_ADAPTER,
         )
 
@@ -283,6 +285,31 @@ class BankClient:
             request_headers["X-Idempotency-Key"] = idempotency_key
 
         try:
+            return self._send_and_parse(
+                method,
+                path,
+                params=params,
+                json_body=json_body,
+                request_headers=request_headers,
+                request_id=request_id,
+                response_type=response_type,
+            )
+        except BankApiException as exc:
+            exc.idempotency_key = idempotency_key
+            raise
+
+    def _send_and_parse(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None,
+        json_body: dict[str, Any] | None,
+        request_headers: dict[str, str],
+        request_id: str,
+        response_type: type[BaseModel] | TypeAdapter[Any],
+    ) -> Any:
+        try:
             response = self._http_client.request(
                 method,
                 path,
@@ -292,57 +319,39 @@ class BankClient:
             )
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            raise BankApiException(
-                parse_api_error(exc.response, path),
-                request_id,
-                idempotency_key=idempotency_key,
-            ) from exc
+            raise BankApiException(parse_api_error(exc.response, path), request_id) from exc
         except httpx.RequestError as exc:
-            err = _transport_error(exc, path, request_id)
-            err.idempotency_key = idempotency_key
-            raise err from exc
-        except (httpx.InvalidURL, RuntimeError, ValueError) as exc:
-            raise BankApiException(
-                BankApiException.make(
-                    CLIENT_ERROR_STATUS,
-                    "ClientError",
-                    f"Клиент не смог выполнить запрос: {exc}",
-                    path=path,
-                    request_id=request_id,
-                ).api_error,
-                request_id,
-                idempotency_key=idempotency_key,
+            raise _transport_error(exc, path, request_id) from exc
+        except (httpx.InvalidURL, httpx.CookieConflict, RuntimeError, ValueError) as exc:
+            raise BankApiException.make(
+                CLIENT_ERROR_STATUS,
+                "ClientError",
+                f"Клиент не смог выполнить запрос: {exc}",
+                path=path,
+                request_id=request_id,
             ) from exc
 
         if response.status_code == httpx.codes.NO_CONTENT or not response.content:
-            err = BankResponseValidationError.make(
+            raise BankResponseValidationError.make(
                 BAD_GATEWAY_STATUS,
                 "InvalidResponse",
                 f"Пустое тело ответа (HTTP {response.status_code}), ожидался JSON",
                 path=path,
                 request_id=request_id,
             )
-            err.idempotency_key = idempotency_key
-            raise err
 
         try:
             payload = response.json()
         except ValueError as exc:
-            err = BankApiException.make(
+            raise BankApiException.make(
                 BAD_GATEWAY_STATUS,
                 "InvalidJSON",
                 "Банковский API вернул некорректный JSON",
                 path=path,
                 request_id=request_id,
-            )
-            err.idempotency_key = idempotency_key
-            raise err from exc
+            ) from exc
 
-        try:
-            return _validate(response_type, payload, path, request_id)
-        except BankApiException as exc:
-            exc.idempotency_key = idempotency_key
-            raise
+        return _validate(response_type, payload, path, request_id)
 
 
 # --- Валидация параметров и сериализация -----------------------------------
@@ -365,19 +374,11 @@ def _invalid_request(message: str) -> BankApiException:
     )
 
 
-def _check_int(
-    value: Any,
-    name: str,
-    *,
-    minimum: int | None = None,
-    maximum: int | None = None,
-) -> int:
+def _check_int(value: Any, name: str, *, minimum: int | None = None) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise _invalid_request(f"{name} должен быть целым числом")
     if minimum is not None and value < minimum:
         raise _invalid_request(f"{name} должен быть >= {minimum}")
-    if maximum is not None and value > maximum:
-        raise _invalid_request(f"{name} должен быть <= {maximum}")
     return value
 
 
@@ -393,15 +394,12 @@ def _check_non_blank(value: Any, name: str) -> str | None:
 
 
 def _check_iban(account_number: Any) -> str:
+    msg = "account_number должен быть корректным IBAN (15–34 символа, без внутренних пробелов)"
     if not isinstance(account_number, str):
-        raise _invalid_request(
-            "account_number должен быть корректным IBAN (15–34 символа, без пробелов)"
-        )
+        raise _invalid_request(msg)
     normalized = account_number.strip(" ").upper()
     if not IBAN_RE.fullmatch(normalized):
-        raise _invalid_request(
-            "account_number должен быть корректным IBAN (15–34 символа, без пробелов)"
-        )
+        raise _invalid_request(msg)
     return normalized
 
 

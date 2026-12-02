@@ -7,12 +7,13 @@
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import (
     AfterValidator,
     AliasChoices,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     Strict,
@@ -29,9 +30,29 @@ def _require_non_blank(value: str) -> str:
     return stripped
 
 
+def _reject_non_date_types(value: object) -> object:
+    # Отсекаем datetime и числа (int/float Pydantic трактует как Unix-секунды).
+    if value is not None and (isinstance(value, datetime) or not isinstance(value, (date, str))):
+        raise ValueError("ожидается date, а не число или datetime")
+    return value
+
+
+def _enum_or_str(enum_cls: type[StrEnum]) -> Any:
+    def _coerce(value: object) -> object:
+        if isinstance(value, str):
+            try:
+                return enum_cls(value)
+            except ValueError:
+                return value
+        return value
+
+    return _coerce
+
+
 PositiveStrictInt = Annotated[int, Strict(), Field(gt=0)]
 NonNegativeStrictInt = Annotated[int, Strict(), Field(ge=0)]
 StrictBool = Annotated[bool, Strict()]
+StrictDate = Annotated[date, BeforeValidator(_reject_non_date_types)]
 NonBlankStr = Annotated[str, Strict(), AfterValidator(_require_non_blank)]
 
 
@@ -46,7 +67,7 @@ class ApiModel(BaseModel):
 
 class BranchInfo(ApiModel):
     id: int
-    bic: str = Field(min_length=8, max_length=11)
+    bic: str = Field(min_length=1, max_length=11)
     name_bic: str = Field(alias="nameBic")
 
 
@@ -70,7 +91,7 @@ class Contacts(ApiModel):
 
 class ClientResponse(ApiModel):
     # В таблице спеки поле называется "Id", в примерах ответа и в фикстурах — "id".
-    id: int = Field(validation_alias=AliasChoices("id", "Id"))
+    id: int = Field(validation_alias=AliasChoices("id", "Id"), serialization_alias="Id")
     name: str
     branch: BranchInfo | None = None
     unp: str
@@ -132,6 +153,12 @@ class DocumentAttribute(ApiModel):
     value: str | None
 
 
+class DocumentAttributeResponse(DocumentAttribute):
+    """Атрибут в ответе сервера: ``value`` может быть опущен для пустого поля."""
+
+    value: str | None = None
+
+
 class DocumentStatus(ApiModel):
     id: int
     name: str
@@ -142,12 +169,16 @@ class DocumentStatus(ApiModel):
 
 class Document(ApiModel):
     id: int
-    doc_type: DocType = Field(alias="docType")
-    attributes: list[DocumentAttribute]
+    doc_type: Annotated[DocType | str, BeforeValidator(_enum_or_str(DocType))] = Field(
+        alias="docType"
+    )
+    attributes: list[DocumentAttributeResponse]
     status: DocumentStatus
     customer_creator_id: int | None = Field(default=None, alias="customerCreatorId")
     post_client_creator_id: int | None = Field(default=None, alias="postClientCreatorId")
-    service_type: ServiceType | None = Field(default=None, alias="serviceType")
+    service_type: Annotated[
+        ServiceType | str | None, BeforeValidator(_enum_or_str(ServiceType))
+    ] = Field(default=None, alias="serviceType")
     is_favorite: bool = Field(alias="isFavorite")
 
 
@@ -171,18 +202,11 @@ class CreateDocumentRequest(ApiModel):
 class DocumentsQuery(ApiModel):
     doc_type: DocType | None = Field(default=None, alias="docType")
     status_id: PositiveStrictInt | None = Field(default=None, alias="statusId")
-    date_from: date | None = Field(default=None, alias="dateFrom")
-    date_to: date | None = Field(default=None, alias="dateTo")
+    date_from: StrictDate | None = Field(default=None, alias="dateFrom")
+    date_to: StrictDate | None = Field(default=None, alias="dateTo")
     is_favorite: StrictBool | None = Field(default=None, alias="isFavorite")
     limit: Annotated[int, Strict(), Field(ge=1, le=100)] | None = None
     offset: NonNegativeStrictInt | None = None
-
-    @field_validator("date_from", "date_to", mode="before")
-    @classmethod
-    def _reject_datetime(cls, value: object) -> object:
-        if isinstance(value, datetime):
-            raise ValueError("ожидается date, а не datetime")
-        return value
 
     @model_validator(mode="after")
     def _check_dates_order(self) -> "DocumentsQuery":
