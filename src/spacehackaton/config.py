@@ -20,10 +20,10 @@ class Settings(BaseSettings):
     bank_jwt_token: SecretStr = Field(default=SecretStr("dev-token"))
     bank_timeout: float = Field(default=5.0, gt=0, allow_inf_nan=False)
 
-    llm_base_url: str = Field(default="http://127.0.0.1:11434/v1", min_length=1)
+    llm_base_url: str = Field(default="http://100.76.194.42:11434/v1", min_length=1)
     llm_api_key: SecretStr = Field(default=SecretStr("ollama"))
-    llm_model: str = Field(default="qwen2.5:7b", min_length=1)
-    llm_timeout: float = Field(default=60.0, gt=0, allow_inf_nan=False)
+    llm_model: str = Field(default="qwen3.8:27b", min_length=1)
+    llm_timeout: float = Field(default=300.0, gt=0, allow_inf_nan=False)
 
     audit_log_path: Path = Path("logs/audit_log.jsonl")
 
