@@ -149,19 +149,13 @@ export const apiClient = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
-  signDocument: (
-    id: number,
-    body: { otp_code?: string; sign_type?: 'OTP_SMS' | 'MOBILE_ECP' | 'GOS_ECP'; certificate_serial?: string } = {}
-  ) =>
+  // Код подтверждения всегда вводит человек; значения по умолчанию нет намеренно.
+  signDocument: (id: number, otpCode: string) =>
     requestJson<{ reply: string; document: DocumentItem; overview: OverviewData }>(
       `/api/documents/${id}/sign`,
       {
         method: 'POST',
-        body: JSON.stringify({
-          otp_code: body.otp_code ?? '000000',
-          sign_type: body.sign_type ?? 'OTP_SMS',
-          certificate_serial: body.certificate_serial || null,
-        }),
+        body: JSON.stringify({ otp_code: otpCode }),
       }
     ),
   cancelDocument: (id: number) =>
@@ -176,7 +170,7 @@ export const apiClient = {
         body: JSON.stringify({ message }),
       }
     ),
-  confirmPending: (otpCode = '000000') =>
+  confirmPending: (otpCode: string) =>
     requestJson<{ reply: string; overview: OverviewData }>('/api/assistant/confirm', {
       method: 'POST',
       body: JSON.stringify({ otp_code: otpCode }),

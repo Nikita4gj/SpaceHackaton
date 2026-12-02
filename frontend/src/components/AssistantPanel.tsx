@@ -10,6 +10,7 @@ import { ArrowRight, RotateCcw, Send, X } from 'lucide-react';
 import type { ChatAction, ChatMessage, PendingDraftInfo } from '../api/client';
 import { ChatMarkdown } from './ChatMarkdown';
 import { PanelResizeHandle } from './PanelResizeHandle';
+import { SignCodeForm } from './SignCodeForm';
 
 const QUICK_PROMPTS = [
   'Покажи баланс счетов и последние платежи',
@@ -27,7 +28,7 @@ interface AssistantPanelProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onSendMessage: (text: string) => Promise<void>;
-  onConfirmDraft: () => Promise<void>;
+  onConfirmDraft: (code: string) => Promise<void>;
   onRejectDraft: () => Promise<void>;
   onResetChat: () => Promise<void>;
   onNavigate: (path: string) => void;
@@ -39,12 +40,14 @@ interface AssistantPanelProps {
 interface DraftConfirmCardProps {
   draft: PendingDraftInfo;
   confirming: boolean;
-  onConfirm: () => Promise<void>;
+  onConfirm: (code: string) => Promise<void>;
   onReject: () => Promise<void>;
 }
 
 /** Черновик, ждущий явного решения человека: сумма и получатель видны до кнопок. */
 function DraftConfirmCard({ draft, confirming, onConfirm, onReject }: DraftConfirmCardProps) {
+  // Подпись — в два шага: сначала человек сверяет реквизиты, потом вводит код.
+  const [enteringCode, setEnteringCode] = useState(false);
   return (
     <div className="chat-draft">
       <div className="chat-draft-head">
@@ -63,24 +66,28 @@ function DraftConfirmCard({ draft, confirming, onConfirm, onReject }: DraftConfi
         <dt>Счёт списания</dt>
         <dd className="is-mono">{draft.customer_account}</dd>
       </dl>
-      <div className="chat-actions-row">
-        <button
-          type="button"
-          className="btn-primary"
-          disabled={confirming}
-          onClick={() => void onConfirm()}
-        >
-          {confirming ? 'Отправка…' : 'Подтвердить'}
-        </button>
-        <button
-          type="button"
-          className="btn-secondary"
-          disabled={confirming}
-          onClick={() => void onReject()}
-        >
-          Отменить
-        </button>
-      </div>
+      {enteringCode ? (
+        <SignCodeForm busy={confirming} onSubmit={onConfirm} onBack={() => setEnteringCode(false)} />
+      ) : (
+        <div className="chat-actions-row">
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={confirming}
+            onClick={() => setEnteringCode(true)}
+          >
+            Подтвердить
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={confirming}
+            onClick={() => void onReject()}
+          >
+            Отменить
+          </button>
+        </div>
+      )}
     </div>
   );
 }

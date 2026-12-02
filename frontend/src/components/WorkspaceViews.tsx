@@ -15,6 +15,7 @@ import type {
   DocumentItem,
   OverviewData,
 } from '../api/client';
+import { SignCodeForm } from './SignCodeForm';
 
 function statusBadgeClass(kind: DocumentItem['status_kind']): string {
   if (kind === 'draft') return 'is-draft';
@@ -557,10 +558,7 @@ interface DocumentDetailProps {
   busy: boolean;
   onBack: () => void;
   onSaveDraft: (id: number, body: { amount: string; purpose: string }) => Promise<void>;
-  onSign: (
-    id: number,
-    body: { otp_code: string; sign_type: 'OTP_SMS' | 'MOBILE_ECP' | 'GOS_ECP'; certificate_serial?: string }
-  ) => Promise<void>;
+  onSign: (id: number, code: string) => Promise<void>;
   onCancel: (id: number) => Promise<void>;
 }
 
@@ -574,9 +572,7 @@ export function DocumentDetailView({
 }: DocumentDetailProps) {
   const [amount, setAmount] = useState(document.amount);
   const [purpose, setPurpose] = useState(document.purpose);
-  const [signType, setSignType] = useState<'OTP_SMS' | 'MOBILE_ECP' | 'GOS_ECP'>('OTP_SMS');
-  const [otp, setOtp] = useState('000000');
-  const [certificateSerial, setCertificateSerial] = useState('');
+  const [enteringCode, setEnteringCode] = useState(false);
 
   return (
     <>
@@ -654,72 +650,33 @@ export function DocumentDetailView({
         )}
 
         {document.can_sign && (
-          <div
-            style={{
-              borderTop: '1px solid var(--border-subtle)',
-              paddingTop: 14,
-              display: 'flex',
-              alignItems: 'flex-end',
-              gap: 12,
-              flexWrap: 'wrap',
-            }}
-          >
-            <div className="field-group" style={{ width: 160 }}>
-              <label htmlFor="sign-type-select">Способ подписи</label>
-              <select
-                id="sign-type-select"
-                className="field-input"
-                value={signType}
-                onChange={(e) => setSignType(e.target.value as 'OTP_SMS' | 'MOBILE_ECP' | 'GOS_ECP')}
-              >
-                <option value="OTP_SMS">OTP_SMS</option>
-                <option value="MOBILE_ECP">MOBILE_ECP</option>
-                <option value="GOS_ECP">GOS_ECP</option>
-              </select>
-            </div>
-            <div className="field-group" style={{ width: 170 }}>
-              <label htmlFor="otp-input">Код / подпись</label>
-              <input
-                id="otp-input"
-                className="field-input"
-                value={otp}
-                onChange={(e) => setOtp(e.target.value)}
+          <div className="sign-panel">
+            {enteringCode ? (
+              <SignCodeForm
+                busy={busy}
+                onSubmit={(code) => onSign(document.id, code)}
+                onBack={() => setEnteringCode(false)}
               />
-            </div>
-            {signType !== 'OTP_SMS' && (
-              <div className="field-group" style={{ width: 200 }}>
-                <label htmlFor="cert-input">Серийный номер ЭЦП</label>
-                <input
-                  id="cert-input"
-                  className="field-input"
-                  placeholder="SERIAL-01"
-                  value={certificateSerial}
-                  onChange={(e) => setCertificateSerial(e.target.value)}
-                />
+            ) : (
+              <div className="sign-panel-actions">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={busy}
+                  onClick={() => setEnteringCode(true)}
+                >
+                  Подписать
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={busy}
+                  onClick={() => void onCancel(document.id)}
+                >
+                  Отменить отправку
+                </button>
               </div>
             )}
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={busy || !otp.trim() || (signType !== 'OTP_SMS' && !certificateSerial.trim())}
-              onClick={() =>
-                void onSign(document.id, {
-                  otp_code: otp,
-                  sign_type: signType,
-                  certificate_serial: certificateSerial.trim() || undefined,
-                })
-              }
-            >
-              {busy ? 'Подписание…' : 'Подтвердить и подписать'}
-            </button>
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={busy}
-              onClick={() => void onCancel(document.id)}
-            >
-              Отменить отправку
-            </button>
           </div>
         )}
       </section>

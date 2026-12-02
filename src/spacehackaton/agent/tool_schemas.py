@@ -239,7 +239,11 @@ class SearchDocumentsArgs(_ClientArgs, _DateRangeMixin):
         default=None, description="Максимальная сумма включительно."
     )
     status: ToolNonBlankStr | None = Field(
-        default=None, description="Название статуса или его числовой ID."
+        default=None,
+        description=(
+            "Название статуса или его числовой ID. Без статуса ищутся только проведённые "
+            "и принятые платежи; черновики — статусом «Готов к подписанию»."
+        ),
     )
     currency: ToolNonBlankStr | None = Field(
         default=None, description="Код валюты (BYN или 933)."

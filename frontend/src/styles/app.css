@@ -1356,3 +1356,60 @@ body:has(.assistant-resize-handle.is-dragging) {
     text-align: left !important;
   }
 }
+
+/* ---------- Подпись кодом ---------- */
+
+.sign-panel {
+  padding-top: 16px;
+  border-top: 1px solid var(--line-soft);
+  max-width: 420px;
+}
+
+.sign-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.sign-code-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sign-code-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.sign-code-label svg {
+  color: var(--accent);
+}
+
+.sign-code-input {
+  width: 100%;
+  height: 52px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  font-family: var(--font-mono);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0.5em;
+  text-align: center;
+  color: var(--text-primary);
+}
+
+.sign-code-input::placeholder {
+  color: var(--line-strong);
+}
+
+.sign-code-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}

@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from spacehackaton.client import BankApiException, SignType
+from spacehackaton.client import BankApiException
 from spacehackaton.web.service import WebBankService, build_web_service
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -40,9 +40,8 @@ class UpdateDraftRequest(BaseModel):
 
 
 class SignDocumentBody(BaseModel):
-    otp_code: str = Field(default="000000", min_length=1)
-    sign_type: SignType = SignType.OTP_SMS
-    certificate_serial: str | None = None
+    # Код вводит человек в карточке подписи; значения по умолчанию нет намеренно.
+    otp_code: str = Field(pattern=r"^\d{4}$")
 
 
 def create_app(
@@ -144,17 +143,9 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/documents/{document_id}/sign")
-    def sign_document(document_id: int, body: SignDocumentBody | None = None) -> dict[str, Any]:
-        otp = body.otp_code if body else "000000"
-        sign_type = body.sign_type if body else SignType.OTP_SMS
-        cert = body.certificate_serial if body else None
+    def sign_document(document_id: int, body: SignDocumentBody) -> dict[str, Any]:
         try:
-            return state.sign_document_by_id(
-                document_id,
-                otp_code=otp,
-                sign_type=sign_type,
-                certificate_serial=cert,
-            )
+            return state.sign_document_by_id(document_id, otp_code=body.otp_code)
         except BankApiException as exc:
             raise HTTPException(
                 status_code=exc.status or 400, detail=exc.api_error.message
@@ -182,20 +173,12 @@ def create_app(
         return state.chat(body.message)
 
     @app.post("/api/assistant/confirm")
-    def assistant_confirm(body: SignDocumentBody | None = None) -> dict[str, Any]:
+    def assistant_confirm(body: SignDocumentBody) -> dict[str, Any]:
         draft = state.pending_draft
         if draft is None:
             return {"reply": "Нет черновика для подтверждения.", "overview": state.get_overview()}
-        otp = body.otp_code if body else "000000"
-        sign_type = body.sign_type if body else SignType.OTP_SMS
-        cert = body.certificate_serial if body else None
         try:
-            return state.sign_document_by_id(
-                draft.document_id,
-                otp_code=otp,
-                sign_type=sign_type,
-                certificate_serial=cert,
-            )
+            return state.sign_document_by_id(draft.document_id, otp_code=body.otp_code)
         except BankApiException as exc:
             raise HTTPException(
                 status_code=exc.status or 400, detail=exc.api_error.message

@@ -47,11 +47,21 @@ def search_documents(bank_client: BankClient, params: SearchDocumentsArgs) -> di
         date_from=params.date_from,
         date_to=params.date_to,
     )
-    matched = [view for view in views if _matches_search(view, params)]
+    matched = [
+        view
+        for view in views
+        if _matches_search(view, params)
+        and (params.status is not None or is_effective_payment(view))
+    ]
 
     present = [view for view in matched if _sort_value(view, params.sort_by) is not None]
     absent = [view for view in matched if _sort_value(view, params.sort_by) is None]
-    present.sort(key=lambda view: _sort_value(view, params.sort_by), reverse=params.descending)  # type: ignore[arg-type, return-value]
+    # Банк отдаёт документы по возрастанию id, а у документов одного дня дата совпадает:
+    # без id «последним» оказывался самый ранний документ дня.
+    present.sort(
+        key=lambda view: (_sort_value(view, params.sort_by), view.id),  # type: ignore[arg-type, return-value]
+        reverse=params.descending,
+    )
     ordered = present + absent
 
     return {

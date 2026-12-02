@@ -174,11 +174,11 @@ export function App() {
     }
   }
 
-  async function handleConfirmPending() {
+  async function handleConfirmPending(code: string) {
     setBusyAction(true);
     setErrorMsg(null);
     try {
-      const res = await apiClient.confirmPending('000000');
+      const res = await apiClient.confirmPending(code);
       setOverview(res.overview);
       setNotice(res.reply);
     } catch (err) {
@@ -251,14 +251,11 @@ export function App() {
     }
   }
 
-  async function handleSignDocument(
-    id: number,
-    body: { otp_code: string; sign_type: 'OTP_SMS' | 'MOBILE_ECP' | 'GOS_ECP'; certificate_serial?: string }
-  ) {
+  async function handleSignDocument(id: number, code: string) {
     setErrorMsg(null);
     setBusyAction(true);
     try {
-      const res = await apiClient.signDocument(id, body);
+      const res = await apiClient.signDocument(id, code);
       setOverview(res.overview);
       setNotice(res.reply);
     } catch (err) {

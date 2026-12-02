@@ -222,3 +222,29 @@ def test_search_documents_handles_non_ascii_digit_status() -> None:
         res = BankTools(client).execute("search_documents", {"client_id": 2000000020, "status": "²"})
 
     assert res["total_matched"] == 0
+
+
+def test_search_last_payment_same_day_picks_latest_and_skips_drafts() -> None:
+    today = date.today()
+    # Банк отдаёт документы по возрастанию id; три документа за один день.
+    docs = [
+        _doc(101, doc_date=today - timedelta(days=10), counterparty="ООО Гамма", amount="6750.80"),
+        _doc(201, status_id=17020, status_name="Принят банком", doc_date=today, amount="30000.00"),
+        _doc(202, status_id=17020, status_name="Принят банком", doc_date=today, counterparty="ООО Гамма", amount="1000.00"),
+        _doc(203, status_id=17010, status_name="Готов к подписанию", doc_date=today, amount="350.00"),
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=docs)
+
+    with BankClient(httpx.Client(base_url="https://bank.test", transport=httpx.MockTransport(handler))) as client:
+        tools = BankTools(client)
+        latest = tools.execute("search_documents", {"client_id": 2000000020, "limit": 1})
+        drafts = tools.execute(
+            "search_documents", {"client_id": 2000000020, "status": "Готов к подписанию"}
+        )
+
+    # Черновик #203 — не платёж; среди платежей дня последний — больший id.
+    assert [d["id"] for d in latest["documents"]] == [202]
+    assert latest["total_matched"] == 3
+    assert [d["id"] for d in drafts["documents"]] == [203]

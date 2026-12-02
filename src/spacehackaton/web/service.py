@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -56,33 +57,13 @@ class PendingDraft:
     signer_id: int
 
 
-# prepare_payment пишет в документ числовой код ISO 4217 ("933"), а документы банка — буквенный
-# ("BYN"). В интерфейсе показываем буквенный, иначе сумма выглядит как «1 200,00 933».
-_ISO_NUMERIC_TO_ALPHA = {"933": "BYN", "643": "RUB", "840": "USD", "978": "EUR"}
-
-
-def display_currency(code: str | None) -> str:
-    cleaned = (code or "").strip().upper()
-    return _ISO_NUMERIC_TO_ALPHA.get(cleaned, cleaned) or "BYN"
-
-
-def format_money(value: Decimal | str | None, currency: str = "BYN") -> str:
-    """Форматирует денежную сумму с табличным разделителем тысяч."""
-    if value is None:
-        return f"0,00 {currency}"
-    amount = Decimal(str(value))
-    sign = "-" if amount < 0 else ""
-    abs_val = abs(amount)
-    whole, frac = f"{abs_val:.2f}".split(".")
-    grouped = f"{int(whole):,}".replace(",", " ")
-    return f"{sign}{grouped},{frac} {currency}".strip()
-
-
-def short_account(account_number: str) -> str:
-    """Короткая маска расчётного счёта."""
-    if len(account_number) <= 10:
-        return account_number
-    return f"{account_number[:4]}...{account_number[-4:]}"
+# Попытки подписать через чат: «подтверждаю», «подпиши», «да», «отправляй»…
+_SIGN_INTENT_RE = re.compile(
+    r"^(да|ок|окей|подтвержда\w*|подтверди\w*|подпиш\w*|подписыва\w*|отправ\w*)[\s.!]*$",
+    re.IGNORECASE,
+)
+# Похоже на код подтверждения: только цифры, 4–8 штук.
+_CODE_LIKE_RE = re.compile(r"^\d{4,8}$")
 
 
 def _status_meta(document: Document) -> tuple[str, str]:
@@ -517,21 +498,14 @@ class WebBankService:
             )
         return serialized
 
-    def sign_document_by_id(
-        self,
-        document_id: int,
-        *,
-        otp_code: str = "000000",
-        sign_type: SignType = SignType.OTP_SMS,
-        certificate_serial: str | None = None,
-    ) -> dict[str, Any]:
+    def sign_document_by_id(self, document_id: int, *, otp_code: str) -> dict[str, Any]:
+        """Подписывает документ кодом, который ввёл человек в карточке подписи."""
         signed = self.bank_client.sign_document(
             self.active_client_id,
             document_id,
             signer_id=self.active_client_id,
-            sign_type=sign_type,
-            signature=otp_code or "000000",
-            certificate_serial=certificate_serial,
+            sign_type=SignType.OTP_SMS,
+            signature=otp_code,
         )
         serialized = serialize_document(signed)
         self.audit.log(
@@ -651,12 +625,55 @@ class WebBankService:
                 )
         return actions, created_doc_id
 
+    def _reply_to_sign_attempt(self, text: str) -> dict[str, Any] | None:
+        looks_like_code = bool(_CODE_LIKE_RE.match(text))
+        if not looks_like_code and not (self.pending_draft and _SIGN_INTENT_RE.match(text)):
+            return None
+        draft = self.pending_draft
+        if draft is None:
+            content = (
+                "Коды подтверждения в чат не вводятся. Подписать платёж можно только кнопкой "
+                "«Подтвердить» в карточке черновика — там же вводится код."
+            )
+            return {"role": "assistant", "content": content, "actions": []}
+        content = (
+            f"Чтобы подписать черновик #{draft.document_id} на "
+            f"{format_money(draft.amount, 'BYN')} получателю {draft.recipient_name}, нажмите "
+            "«Подтвердить» в карточке ниже и введите код. Через чат подписать нельзя: "
+            "так деньги не уйдут по случайному сообщению."
+        )
+        return {
+            "role": "assistant",
+            "content": content,
+            "actions": [
+                {
+                    "type": "navigate",
+                    "label": f"Открыть черновик #{draft.document_id}",
+                    "path": f"/documents/{draft.document_id}",
+                    "document_id": draft.document_id,
+                }
+            ],
+            "document_id": draft.document_id,
+        }
+
     def chat(self, user_text: str) -> dict[str, Any]:
         cleaned = user_text.strip()
         if not cleaned:
             return {"reply": "", "actions": [], "overview": self.get_overview()}
 
         self.ui_messages.append({"role": "user", "content": cleaned, "actions": []})
+
+        # Подпись — только кнопкой с кодом. Такие сообщения не идут в LLM: модель не умеет
+        # подписывать и начинает разыгрывать подпись текстом, а код не должен попасть в её контекст.
+        sign_reply = self._reply_to_sign_attempt(cleaned)
+        if sign_reply is not None:
+            self.ui_messages.append(sign_reply)
+            return {
+                "reply": sign_reply["content"],
+                "actions": sign_reply["actions"],
+                "overview": self.get_overview(),
+            }
+
         if self.agent is None:
             reply = (
                 "LLM-агент не настроен: проверьте LLM_BASE_URL, LLM_API_KEY и LLM_MODEL в .env."

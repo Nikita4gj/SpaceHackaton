@@ -189,7 +189,12 @@ def test_create_update_sign_and_reset_flow(tmp_path: Path) -> None:
     assert updated.status_code == 200
     assert updated.json()["document"]["amount"] == "1000.00"
 
-    signed = client.post(f"/api/documents/{doc_id}/sign", json={"otp_code": "111222"})
+    # Без кода и с кодом не из 4 цифр подпись не уходит в банк.
+    assert client.post(f"/api/documents/{doc_id}/sign", json={}).status_code == 422
+    assert client.post(f"/api/documents/{doc_id}/sign", json={"otp_code": "111222"}).status_code == 422
+    assert backend.docs[doc_id]["status"]["name"] == "DRAFT"
+
+    signed = client.post(f"/api/documents/{doc_id}/sign", json={"otp_code": "1112"})
     assert signed.status_code == 200
     assert signed.json()["document"]["status_kind"] == "done"
     assert signed.json()["overview"]["total_balance"] == "14 000,00 BYN"
@@ -198,3 +203,31 @@ def test_create_update_sign_and_reset_flow(tmp_path: Path) -> None:
     reset_res = client.post("/api/assistant/reset")
     assert reset_res.status_code == 200
     assert reset_res.json()["messages"] == []
+
+
+def test_sign_attempts_in_chat_do_not_reach_llm_or_bank(tmp_path: Path) -> None:
+    backend = _FakeBankBackend()
+    client = _build_client(tmp_path, backend.handler)
+    created = client.post(
+        "/api/documents",
+        json={"counterparty_name": "ООО Альфа", "amount": "300.00", "purpose": "Связь"},
+    )
+    doc_id = created.json()["document"]["id"]
+
+    for text in ("подтверждаю", "Подпиши!", "1203"):
+        res = client.post("/api/assistant/chat", json={"message": text})
+        assert res.status_code == 200
+        body = res.json()
+        assert "кнопкой" in body["reply"] or "нажмите" in body["reply"]
+        assert body["overview"]["pending_draft"]["document_id"] == doc_id
+
+    # Черновик так и остался черновиком: подпись через чат невозможна.
+    assert backend.docs[doc_id]["status"]["name"] == "DRAFT"
+
+
+def test_code_in_chat_without_draft_is_not_sent_anywhere(tmp_path: Path) -> None:
+    backend = _FakeBankBackend()
+    client = _build_client(tmp_path, backend.handler)
+    res = client.post("/api/assistant/chat", json={"message": "0000"})
+    assert res.status_code == 200
+    assert "Коды подтверждения в чат не вводятся" in res.json()["reply"]
