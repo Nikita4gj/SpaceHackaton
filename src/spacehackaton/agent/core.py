@@ -32,6 +32,7 @@ class Agent:
         max_steps: int = DEFAULT_MAX_STEPS,
         max_history: int = DEFAULT_MAX_HISTORY,
         temperature: float = 0.0,
+        reasoning_effort: str | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps должен быть >= 1")
@@ -45,6 +46,10 @@ class Agent:
         self._max_steps = max_steps
         self._max_history = max_history
         self._temperature = temperature
+        # None — параметр не передаётся вовсе: не все OpenAI-совместимые серверы его знают.
+        self._extra_params: dict[str, Any] = (
+            {"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}
+        )
 
     def chat(
         self,
@@ -124,6 +129,7 @@ class Agent:
                 messages=[{"role": "system", "content": self._system_prompt}, *messages],
                 tools=self._tools.schemas,
                 temperature=self._temperature,
+                **self._extra_params,
             )
         except OpenAIError as exc:
             self._audit.log(

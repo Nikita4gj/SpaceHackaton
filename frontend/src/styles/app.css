@@ -292,6 +292,85 @@
   white-space: pre-wrap;
 }
 
+/* Markdown в ответах ассистента: панель узкая, поэтому всё компактно */
+.chat-markdown {
+  font-size: 14px;
+  line-height: 1.45;
+  color: #0f0f0f;
+  overflow-wrap: anywhere;
+}
+
+.chat-markdown > :first-child {
+  margin-top: 0;
+}
+
+.chat-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-markdown p,
+.chat-markdown ul,
+.chat-markdown ol {
+  margin: 0 0 8px;
+}
+
+.chat-markdown ul,
+.chat-markdown ol {
+  padding-left: 18px;
+}
+
+.chat-markdown li + li {
+  margin-top: 3px;
+}
+
+.chat-markdown h1,
+.chat-markdown h2,
+.chat-markdown h3,
+.chat-markdown h4 {
+  margin: 12px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.chat-markdown hr {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.chat-markdown code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  background-color: #f1f4f5;
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.md-table-wrap {
+  overflow-x: auto;
+  margin: 0 0 8px;
+}
+
+.chat-markdown table {
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.chat-markdown th,
+.chat-markdown td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.chat-markdown th {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
 .chat-actions-row {
   display: grid;
   grid-template-columns: 1fr 1fr;

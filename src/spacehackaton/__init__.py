@@ -1,11 +1,7 @@
-"""Точка входа пакета: запуск Streamlit-интерфейса."""
+"""Точка входа пакета: запуск веб-сервера FastAPI + собранного React SPA."""
 
-import subprocess
-import sys
-from pathlib import Path
+import uvicorn
 
 
 def main() -> None:
-    app_path = Path(__file__).resolve().parent / "ui" / "app.py"
-    proc = subprocess.run([sys.executable, "-m", "streamlit", "run", str(app_path)], check=False)
-    raise SystemExit(proc.returncode)
+    uvicorn.run("spacehackaton.web.api:app", host="127.0.0.1", port=8000)

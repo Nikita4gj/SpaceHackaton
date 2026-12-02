@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { RotateCcw, Send } from 'lucide-react';
 import type { ChatAction, ChatMessage, PendingDraftInfo } from '../api/client';
+import { ChatMarkdown } from './ChatMarkdown';
 
 const QUICK_PROMPTS = [
   'Покажи баланс счетов и последние платежи',
@@ -133,7 +134,7 @@ export function AssistantPanel({
 
           return (
             <div key={`a-${idx}`} className="chat-card-assistant">
-              <p className="chat-body-text">{msg.content}</p>
+              <ChatMarkdown text={msg.content} />
 
               {isPendingCard && pendingDraft && (
                 <div
