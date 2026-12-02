@@ -330,16 +330,7 @@ export function App() {
                 aria-label="ID клиента"
                 value={clientIdInput}
                 onChange={(e) => setClientIdInput(e.target.value)}
-                style={{
-                  height: 32,
-                  width: 140,
-                  borderRadius: 6,
-                  border: '1px solid #2b6673',
-                  background: '#123242',
-                  color: '#ffffff',
-                  padding: '0 8px',
-                  fontSize: 13.5,
-                }}
+                className="app-client-input"
               />
               <button
                 type="submit"
@@ -376,7 +367,7 @@ export function App() {
           )}
           <button
             type="button"
-            className="app-api-pill"
+            className={`app-api-pill ${isBankOnline ? '' : 'is-offline'}`}
             onClick={() => void refreshData()}
             title={overview?.bank_base_url || 'Проверить подключение к банковскому API'}
           >
@@ -420,7 +411,7 @@ export function App() {
               <strong>{overview.client?.name ?? `Клиент ${overview.active_client_id}`}</strong>
               {isBankOnline ? ` · ${overview.total_balance}` : ''}
             </span>
-            <span style={{ color: isBankOnline ? '#0f7572' : '#c4143f', fontWeight: 600 }}>
+            <span style={{ color: isBankOnline ? 'var(--ok-text)' : 'var(--error-text)', fontWeight: 600 }}>
               {isBankOnline ? 'API онлайн' : 'Нет связи с банком'}
             </span>
           </div>
