@@ -1,6 +1,7 @@
 import base64
 import binascii
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -67,6 +68,27 @@ def _is_ready(payment: Payment) -> bool:
 
 def _build_doc_reference(payment_id: int) -> str:
     return f"IFT{payment_id:013d}"
+
+
+def _debit_customer_account(payment: Payment) -> None:
+    """Withdraw the document amount from the sender's account.
+
+    Only the customer (sender) account is touched; the counterparty account
+    is intentionally left unchanged.
+    """
+    account = payment.customer_account
+
+    if account is None or payment.amount is None:
+        return
+
+    amount = Decimal(payment.amount)
+    balance = (
+        account.balance
+        if account.balance is not None
+        else Decimal("0.00")
+    )
+
+    account.balance = balance - amount
 
 
 def _get_accepted_status(db: Session) -> PaymentStatus:
@@ -202,6 +224,8 @@ def sign_client_document(
             status_code=400,
             detail="Поле signature не может быть пустым",
         )
+
+    _debit_customer_account(payment)
 
     payment.date_received = datetime.now(timezone.utc).replace(tzinfo=None)
 
