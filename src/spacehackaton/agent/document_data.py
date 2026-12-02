@@ -1,9 +1,4 @@
-"""Разбор документов банка и подготовка данных для аналитических инструментов.
-
-Банковский API отдаёт документ как список пар ``enumName/value``. Этот модуль
-превращает его в плоское представление, чтобы инструменты агента могли
-фильтровать, сортировать и агрегировать платежи без участия LLM.
-"""
+"""Разбор документов банка и подготовка данных для аналитических инструментов."""
 
 from __future__ import annotations
 
@@ -33,6 +28,31 @@ ATTR_DATE_EXECUTION = "COMMON_COLUMNS_DATE_EXECUTION"
 PAGE_SIZE = 100
 MAX_DOCUMENTS = 1000
 
+SIGNABLE_STATUS_IDS = frozenset({1, 17010, 17015})
+ACCEPTED_STATUS_IDS = frozenset({17020})
+EXECUTED_STATUS_IDS = frozenset({4, 17041})
+NON_EFFECTIVE_STATUS_KEYWORDS = (
+    "черновик",
+    "draft",
+    "готов к подписан",
+    "ошиб",
+    "error",
+    "отклон",
+    "отмен",
+    "reject",
+    "cancel",
+    "fail",
+)
+EXECUTED_STATUS_KEYWORDS = (
+    "исполн",
+    "принят",
+    "провед",
+    "executed",
+    "accepted",
+    "signed",
+    "подписан",
+)
+
 _DATE_FORMATS = ("%d.%m.%Y", "%Y-%m-%d")
 _DATETIME_FORMATS = (
     "%d.%m.%Y %H:%M:%S",
@@ -49,6 +69,7 @@ class DocumentView:
     id: int
     status_id: int
     status_name: str
+    status_description: str | None
     amount: Decimal | None
     currency: str | None
     doc_date: date | None
@@ -73,6 +94,31 @@ class DocumentView:
         return None
 
 
+def is_signable_status(view: DocumentView) -> bool:
+    name = f"{view.status_name} {view.status_description or ''}".casefold()
+    return view.status_id in SIGNABLE_STATUS_IDS or "готов к подписан" in name or "черновик" in name or name.strip() == "draft"
+
+
+def is_effective_payment(view: DocumentView) -> bool:
+    """Исключает черновики, отклонённые и ошибочные документы из расходной аналитики."""
+    if view.status_id in SIGNABLE_STATUS_IDS:
+        return False
+    combined = f"{view.status_name} {view.status_description or ''}".casefold()
+    if any(kw in combined for kw in NON_EFFECTIVE_STATUS_KEYWORDS):
+        return False
+    return True
+
+
+def is_terminal_status(view: DocumentView) -> bool:
+    """Проверяет, является ли статус завершённым (исполнен / принят / отклонён / ошибка)."""
+    if view.status_id in ACCEPTED_STATUS_IDS or view.status_id in EXECUTED_STATUS_IDS:
+        return True
+    combined = f"{view.status_name} {view.status_description or ''}".casefold()
+    return any(kw in combined for kw in EXECUTED_STATUS_KEYWORDS) or (
+        any(kw in combined for kw in ("отклон", "ошиб", "отмен", "reject", "error", "cancel", "fail"))
+    )
+
+
 def to_view(document: Document) -> DocumentView:
     attributes = {
         attribute.enum_name: attribute.value
@@ -83,6 +129,7 @@ def to_view(document: Document) -> DocumentView:
         id=document.id,
         status_id=document.status.id,
         status_name=document.status.name,
+        status_description=_clean(document.status.business_description),
         amount=_parse_amount(attributes.get(ATTR_AMOUNT)),
         currency=_clean(attributes.get(ATTR_CURRENCY)),
         doc_date=_parse_date(attributes.get(ATTR_DOC_DATE)),
@@ -97,34 +144,65 @@ def to_view(document: Document) -> DocumentView:
     )
 
 
-def fetch_document_views(
+def fetch_document_views_meta(
     bank_client: BankClient,
     client_id: int,
     *,
     max_documents: int = MAX_DOCUMENTS,
-) -> list[DocumentView]:
-    """Забирает документы клиента постранично, пока API отдаёт новые записи."""
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> tuple[list[DocumentView], bool]:
+    """Забирает документы клиента постранично и возвращает ``(views, truncated)``."""
     views: list[DocumentView] = []
     seen: set[int] = set()
     offset = 0
+    truncated = False
 
-    while len(views) < max_documents:
-        page = bank_client.get_documents(client_id, limit=PAGE_SIZE, offset=offset)
+    while True:
+        page = bank_client.get_documents(
+            client_id,
+            date_from=date_from,
+            date_to=date_to,
+            limit=PAGE_SIZE,
+            offset=offset,
+        )
         new_items = 0
 
         for document in page:
             if document.id in seen:
                 continue
             seen.add(document.id)
+            if len(views) >= max_documents:
+                truncated = True
+                break
             views.append(to_view(document))
             new_items += 1
 
-        # Короткая страница означает конец списка. Ноль новых записей —
-        # признак того, что сервер игнорирует offset; дальше листать бессмысленно.
+        if truncated:
+            break
         if len(page) < PAGE_SIZE or new_items == 0:
             break
         offset += PAGE_SIZE
 
+    return views, truncated
+
+
+def fetch_document_views(
+    bank_client: BankClient,
+    client_id: int,
+    *,
+    max_documents: int = MAX_DOCUMENTS,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> list[DocumentView]:
+    """Забирает документы клиента постранично."""
+    views, _ = fetch_document_views_meta(
+        bank_client,
+        client_id,
+        max_documents=max_documents,
+        date_from=date_from,
+        date_to=date_to,
+    )
     return views
 
 
@@ -132,7 +210,11 @@ def document_payload(view: DocumentView) -> dict[str, Any]:
     """Компактное JSON-представление документа для ответа LLM."""
     return {
         "id": view.id,
-        "status": {"id": view.status_id, "name": view.status_name},
+        "status": {
+            "id": view.status_id,
+            "name": view.status_name,
+            "business_description": view.status_description,
+        },
         "amount": money(view.amount),
         "currency": view.currency,
         "doc_date": iso_date(view.effective_date),
@@ -222,6 +304,11 @@ def _parse_datetime(value: str | None) -> datetime | None:
     if not value:
         return None
     cleaned = value.strip()
+    try:
+        iso_dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+        return iso_dt.replace(tzinfo=None)
+    except ValueError:
+        pass
     for datetime_format in _DATETIME_FORMATS:
         try:
             return datetime.strptime(cleaned, datetime_format)

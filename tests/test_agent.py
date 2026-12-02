@@ -66,7 +66,10 @@ def llm_tool_calls(*calls: tuple[str, str, str | None]) -> Any:
 def test_bank_tools_schema_and_execute() -> None:
     with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
         tools = BankTools(bank_client)
-        assert [s["function"]["name"] for s in tools.schemas] == ["get_client"]
+        names = [s["function"]["name"] for s in tools.schemas]
+        assert "get_client" in names
+        assert "prepare_payment" in names
+        assert "sign_document" not in names  # По умолчанию заблокировано от prompt injection
 
         result = tools.execute("get_client", {"client_id": "2000000020"})
 
@@ -258,3 +261,148 @@ def test_agent_validates_max_steps_and_stops_loop(tmp_path: Path) -> None:
         reply, _ = Agent(llm, "qwen2.5:7b", tools, audit, max_steps=2).chat("Зациклись")  # type: ignore[arg-type]
 
     assert "допустимое число шагов" in reply
+
+
+def test_inline_schema_preserves_default_and_description() -> None:
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        tools = BankTools(bank_client, allow_sign=True)
+        schemas = {s["function"]["name"]: s["function"]["parameters"] for s in tools.schemas}
+
+    create_props = schemas["create_document"]["properties"]
+    assert create_props["doc_type"]["default"] == "PAYDOCBY"
+    assert "description" in create_props["doc_type"]
+    assert create_props["service_type"]["default"] == "MOBILE_CLIENT"
+
+    sign_props = schemas["sign_document"]["properties"]
+    assert "description" in sign_props["sign_type"]
+    assert "idempotency_key" in sign_props
+
+
+def test_find_anomalies_leave_one_out_detects_outlier_at_n3() -> None:
+    from datetime import date
+
+    today = date.today().strftime("%d.%m.%Y")
+    docs = [
+        {
+            "id": 1,
+            "docType": "PAYDOCBY",
+            "status": {"id": 4, "name": "Исполнен"},
+            "attributes": [
+                {"enumName": "COMMON_COLUMNS_CONTRAGENT", "value": "ООО Альфа"},
+                {"enumName": "COMMON_COLUMNS_AMOUNT", "value": "100.00"},
+                {"enumName": "COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE", "value": "933"},
+                {"enumName": "COMMON_COLUMNS_DOC_DATE", "value": today},
+            ],
+            "isFavorite": False,
+        },
+        {
+            "id": 2,
+            "docType": "PAYDOCBY",
+            "status": {"id": 4, "name": "Исполнен"},
+            "attributes": [
+                {"enumName": "COMMON_COLUMNS_CONTRAGENT", "value": "ООО Альфа"},
+                {"enumName": "COMMON_COLUMNS_AMOUNT", "value": "105.00"},
+                {"enumName": "COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE", "value": "933"},
+                {"enumName": "COMMON_COLUMNS_DOC_DATE", "value": today},
+            ],
+            "isFavorite": False,
+        },
+        {
+            "id": 3,
+            "docType": "PAYDOCBY",
+            "status": {"id": 4, "name": "Исполнен"},
+            "attributes": [
+                {"enumName": "COMMON_COLUMNS_CONTRAGENT", "value": "ООО Альфа"},
+                {"enumName": "COMMON_COLUMNS_AMOUNT", "value": "1000.00"},
+                {"enumName": "COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE", "value": "933"},
+                {"enumName": "COMMON_COLUMNS_DOC_DATE", "value": today},
+            ],
+            "isFavorite": False,
+        },
+        {
+            "id": 4,
+            "docType": "PAYDOCBY",
+            "status": {"id": 1, "name": "Черновик"},
+            "attributes": [
+                {"enumName": "COMMON_COLUMNS_CONTRAGENT", "value": "ООО Альфа"},
+                {"enumName": "COMMON_COLUMNS_AMOUNT", "value": "99999.00"},
+                {"enumName": "COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE", "value": "933"},
+                {"enumName": "COMMON_COLUMNS_DOC_DATE", "value": today},
+            ],
+            "isFavorite": False,
+        },
+    ]
+
+    with make_bank_client(lambda r: httpx.Response(200, json=docs)) as bank_client:
+        res = BankTools(bank_client).execute("find_anomalies", {"client_id": 2000000020})
+
+    assert res["analyzed_documents"] == 3  # Черновик исключён
+    assert res["anomalies"]
+    assert res["anomalies"][0]["document"]["id"] == 3
+
+
+def test_prepare_payment_normalizes_currency_to_iso_code_and_country_from_iban() -> None:
+    captured_attrs: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/clients/2000000020":
+            return httpx.Response(200, json=CLIENT_PAYLOAD)
+        if request.url.path == "/api/v1/clients/2000000020/documents" and request.method == "POST":
+            return httpx.Response(200, json={"id": 9001})
+        if request.url.path == "/api/v1/clients/2000000020/documents/9001" and request.method == "PATCH":
+            payload = json.loads(request.content.decode())
+            captured_attrs.extend(payload["attributes"])
+            return httpx.Response(
+                200,
+                json={
+                    "id": 9001,
+                    "docType": "PAYDOCBY",
+                    "status": {"id": 1, "name": "DRAFT", "businessDescription": "Черновик"},
+                    "attributes": payload["attributes"],
+                    "isFavorite": False,
+                },
+            )
+        return httpx.Response(404, json={"message": "not found"})
+
+    with make_bank_client(handler) as bank_client:
+        res = BankTools(bank_client).execute(
+            "prepare_payment",
+            {
+                "client_id": 2000000020,
+                "counterparty": "GmbH Test",
+                "counterparty_unp": "123456789",
+                "counterparty_account": "DE89370400440532013000",
+                "amount": "150.00",
+                "currency": "BYN",
+                "payment_purpose": "Invoice",
+            },
+        )
+
+    assert res["status"] == "draft_prepared"
+    attr_map = {a["enumName"]: a["value"] for a in captured_attrs}
+    assert attr_map["COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE"] == "933"
+    assert attr_map["COMMON_COLUMNS_CONTRAGENT_BANK_COUNTRY_CODE"] == "DE"
+
+
+def test_agent_accepts_dict_arguments_and_redacts_invalid_json(tmp_path: Path) -> None:
+    bad_msg = SimpleNamespace(
+        content=None,
+        tool_calls=[SimpleNamespace(id="c1", function=SimpleNamespace(name="get_client", arguments='{bad "signature":"SECRET"'))],
+    )
+    dict_msg = SimpleNamespace(
+        content=None,
+        tool_calls=[SimpleNamespace(id="c2", function=SimpleNamespace(name="get_client", arguments={"client_id": 2000000020}))],
+    )
+    llm = FakeOpenAI(
+        [
+            SimpleNamespace(choices=[SimpleNamespace(message=bad_msg)]),
+            SimpleNamespace(choices=[SimpleNamespace(message=dict_msg)]),
+            llm_text("ОК"),
+        ]
+    )
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        reply, _ = Agent(llm, "qwen2.5:7b", BankTools(bank_client), audit).chat("тест")  # type: ignore[arg-type]
+
+    assert reply == "ОК"
+    assert "SECRET" not in (tmp_path / "audit.jsonl").read_text(encoding="utf-8")

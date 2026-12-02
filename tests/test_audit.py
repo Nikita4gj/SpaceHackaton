@@ -40,7 +40,13 @@ def test_audit_logger_redacts_sensitive_fields(tmp_path: Path) -> None:
         AuditEventType.TOOL_CALL,
         tool="sign_document",
         args=(
-            {"Authorization": "Bearer secret", "bank_jwt_token": "jwt-123"},
+            {
+                "Authorization": "Bearer secret",
+                "bank_jwt_token": "jwt-123",
+                "otp_code": "123456",
+                "password": "pw",
+                "access_token": "acc",
+            },
             {"signature": "SECRET_SIG", "certificateSerial": "CERT-123", "amount": "100.00"},
         ),
         idempotency_key="idem-keep",
@@ -48,6 +54,9 @@ def test_audit_logger_redacts_sensitive_fields(tmp_path: Path) -> None:
 
     assert record["args"][0]["Authorization"] == REDACTED_VALUE
     assert record["args"][0]["bank_jwt_token"] == REDACTED_VALUE
+    assert record["args"][0]["otp_code"] == REDACTED_VALUE
+    assert record["args"][0]["password"] == REDACTED_VALUE
+    assert record["args"][0]["access_token"] == REDACTED_VALUE
     assert record["args"][1]["signature"] == REDACTED_VALUE
     assert record["args"][1]["certificateSerial"] == REDACTED_VALUE
     assert record["args"][1]["amount"] == "100.00"

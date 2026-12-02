@@ -11,6 +11,7 @@ from spacehackaton.audit import AuditEventType, AuditLogger
 from spacehackaton.client import BankApiException
 
 DEFAULT_MAX_STEPS: Final = 8
+DEFAULT_MAX_HISTORY: Final = 80
 
 
 class AgentLlmError(RuntimeError):
@@ -29,16 +30,20 @@ class Agent:
         *,
         system_prompt: str = SYSTEM_PROMPT,
         max_steps: int = DEFAULT_MAX_STEPS,
+        max_history: int = DEFAULT_MAX_HISTORY,
         temperature: float = 0.0,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps должен быть >= 1")
+        if max_history < 2:
+            raise ValueError("max_history должен быть >= 2")
         self._llm_client = llm_client
         self._model = model
         self._tools = tools
         self._audit = audit
         self._system_prompt = system_prompt
         self._max_steps = max_steps
+        self._max_history = max_history
         self._temperature = temperature
 
     def chat(
@@ -53,6 +58,7 @@ class Agent:
         """
         messages: list[dict[str, Any]] = list(history) if history is not None else []
         messages.append({"role": "user", "content": user_message})
+        messages = _trim_history(messages, self._max_history)
 
         for _ in range(self._max_steps):
             assistant_msg = self._call_llm(messages)
@@ -61,13 +67,15 @@ class Agent:
             if not tool_calls:
                 reply = assistant_msg.content or ""
                 messages.append({"role": "assistant", "content": reply})
-                return reply, messages
+                return reply, _trim_history(messages, self._max_history)
 
             normalized_calls = [
                 (
                     tc.id,
                     tc.function.name,
-                    tc.function.arguments or "{}",
+                    tc.function.arguments
+                    if isinstance(tc.function.arguments, dict)
+                    else (tc.function.arguments or "{}"),
                 )
                 for tc in tool_calls
             ]
@@ -80,7 +88,12 @@ class Agent:
                         {
                             "id": call_id,
                             "type": "function",
-                            "function": {"name": name, "arguments": raw_args},
+                            "function": {
+                                "name": name,
+                                "arguments": raw_args
+                                if isinstance(raw_args, str)
+                                else _json_dumps(raw_args),
+                            },
                         }
                         for call_id, name, raw_args in normalized_calls
                     ],
@@ -102,7 +115,7 @@ class Agent:
             "Попробуйте уточнить или переформулировать запрос."
         )
         messages.append({"role": "assistant", "content": fallback})
-        return fallback, messages
+        return fallback, _trim_history(messages, self._max_history)
 
     def _call_llm(self, messages: list[dict[str, Any]]) -> Any:
         try:
@@ -132,18 +145,23 @@ class Agent:
 
         return response.choices[0].message
 
-    def _run_tool(self, name: str, raw_arguments: str) -> str:
-        try:
-            args = json.loads(raw_arguments or "{}")
-        except json.JSONDecodeError as exc:
-            self._audit.log(
-                AuditEventType.TOOL_ERROR,
-                tool=name,
-                error="JSONDecodeError",
-                message=str(exc),
-                raw_arguments=raw_arguments,
-            )
-            return _json_dumps({"error": "InvalidToolArguments", "message": f"Некорректный JSON аргументов: {exc}"})
+    def _run_tool(self, name: str, raw_arguments: str | dict[str, Any]) -> str:
+        if isinstance(raw_arguments, dict):
+            args: Any = raw_arguments
+        else:
+            try:
+                args = json.loads(raw_arguments or "{}")
+            except (json.JSONDecodeError, TypeError) as exc:
+                self._audit.log(
+                    AuditEventType.TOOL_ERROR,
+                    tool=name,
+                    error=type(exc).__name__,
+                    message=str(exc),
+                    raw_length=len(raw_arguments) if isinstance(raw_arguments, str) else 0,
+                )
+                return _json_dumps(
+                    {"error": "InvalidToolArguments", "message": f"Некорректный JSON аргументов: {exc}"}
+                )
 
         self._audit.log(AuditEventType.TOOL_CALL, tool=name, args=args)
 
@@ -176,6 +194,17 @@ class Agent:
 
         self._audit.log(AuditEventType.API_RESPONSE, tool=name, result=result)
         return _json_dumps(result)
+
+
+def _trim_history(messages: list[dict[str, Any]], max_history: int) -> list[dict[str, Any]]:
+    if len(messages) <= max_history:
+        return messages
+    start = len(messages) - max_history
+    while start < len(messages) and messages[start].get("role") != "user":
+        start += 1
+    if start >= len(messages):
+        return messages[-max_history:]
+    return messages[start:]
 
 
 def _json_dumps(payload: Any) -> str:

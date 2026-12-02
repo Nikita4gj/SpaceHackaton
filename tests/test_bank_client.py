@@ -824,3 +824,50 @@ def test_generated_idempotency_key_is_preserved_on_network_error() -> None:
 def test_blank_document_attribute_enum_name_is_rejected() -> None:
     with pytest.raises(ValueError):
         DocumentAttribute(enum_name="   ", value="1")
+
+    cleaned = DocumentAttribute(enum_name="  PAYMENT_PURPOSE  ", value="Тест")
+    assert cleaned.enum_name == "PAYMENT_PURPOSE"
+
+
+def test_client_handles_http_status_204_and_error_statuses() -> None:
+    with make_client(lambda r: httpx.Response(204)) as client:
+        with pytest.raises(BankResponseValidationError) as exc_204:
+            client.get_client(2000000020)
+        assert exc_204.value.status == 502
+
+    for code in (401, 403, 409, 422):
+        with make_client(lambda r, c=code: httpx.Response(c, json=["list-error"])) as client:
+            with pytest.raises(BankApiException) as exc_info:
+                client.get_client(2000000020)
+            assert exc_info.value.status == code
+
+
+def test_create_bank_http_client_strips_url_and_validates_jwt_and_timeout() -> None:
+    http = create_bank_http_client(" https://bank.test/ ", " valid-token ", timeout=5.0)
+    try:
+        assert str(http.base_url) == "https://bank.test"
+        assert http.headers["Authorization"] == "Bearer valid-token"
+    finally:
+        http.close()
+
+    for bad_token in ("не-ascii", "bad\x00token"):
+        with pytest.raises(BankApiException):
+            create_bank_http_client("https://bank.test", bad_token)
+
+    for bad_timeout in (float("inf"), float("nan"), True):
+        with pytest.raises(BankApiException):
+            create_bank_http_client("https://bank.test", "token", timeout=bad_timeout)  # type: ignore[arg-type]
+
+
+def test_empty_update_attributes_rejected_and_errors_truncated() -> None:
+    with make_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as client:
+        with pytest.raises(BankApiException) as exc_empty:
+            client.update_document(2000000020, 20095191, attributes=[])
+        assert exc_empty.value.status == 400
+
+    # Проверка >3 ошибок в ответе для _describe_errors
+    invalid_list = [{"counterparty_id": None} for _ in range(5)]
+    with make_client(lambda r: httpx.Response(200, json=invalid_list)) as client:
+        with pytest.raises(BankResponseValidationError) as exc_many:
+            client.get_counterparties(2000000020)
+        assert "и ещё" in exc_many.value.api_error.message

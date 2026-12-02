@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     )
 
     bank_base_url: str = Field(default="http://127.0.0.1:8000", min_length=1)
-    bank_jwt_token: SecretStr = Field(default=SecretStr("dev-token"))
+    bank_jwt_token: SecretStr = Field(default=SecretStr("CHANGE_ME_IN_PROD"))
     bank_timeout: float = Field(default=5.0, gt=0, allow_inf_nan=False)
 
     llm_base_url: str = Field(default="http://127.0.0.1:11434/v1", min_length=1)
@@ -46,6 +46,15 @@ class Settings(BaseSettings):
         if not stripped:
             raise ValueError("значение не должно быть пустым")
         return stripped
+
+    @field_validator("audit_log_path", mode="before")
+    @classmethod
+    def _check_audit_log_path(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            raise ValueError("audit_log_path не должен быть пустым")
+        if value == Path(""):
+            raise ValueError("audit_log_path не должен быть пустым")
+        return value
 
     @field_validator("bank_jwt_token", "llm_api_key")
     @classmethod
