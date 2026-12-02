@@ -1,0 +1,260 @@
+"""Тесты BankTools и Agent с моками BankClient и OpenAI."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from openai import APIConnectionError
+
+from spacehackaton.agent import Agent, AgentLlmError, BankTools, ToolArgumentError
+from spacehackaton.audit import AuditLogger
+from spacehackaton.client import BankApiException, BankClient
+from spacehackaton.client.schemas import BankApiError
+
+CLIENT_PAYLOAD: dict[str, Any] = {
+    "id": 2000000020,
+    "name": "ИП Васин А.С.",
+    "branch": {"id": 57, "bic": "BPSBBY2X", "nameBic": "ОАО 'СБЕР БАНК' Г.МИНСК"},
+    "unp": "791006979",
+    "type": {"id": 2, "nameShort": "ИП", "description": "Индивидуальный предприниматель"},
+    "lawAddress": {"address": "Минская ул. 3", "country": "БЕЛАРУСЬ"},
+    "contacts": None,
+    "accounts": ["BY02BPSB30121962750139330010"],
+}
+
+
+def make_bank_client(handler: Any) -> BankClient:
+    return BankClient(
+        httpx.Client(base_url="https://bank.test", transport=httpx.MockTransport(handler))
+    )
+
+
+class FakeOpenAI:
+    def __init__(self, responses: list[Any]) -> None:
+        self._responses = list(responses)
+        self.requests: list[dict[str, Any]] = []
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **kwargs: Any) -> Any:
+        self.requests.append(kwargs)
+        next_item = self._responses.pop(0)
+        if isinstance(next_item, Exception):
+            raise next_item
+        return next_item
+
+
+def llm_text(content: str) -> Any:
+    msg = SimpleNamespace(content=content, tool_calls=None)
+    return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+
+def llm_tool_calls(*calls: tuple[str, str, str | None]) -> Any:
+    tool_calls = [
+        SimpleNamespace(
+            id=call_id,
+            function=SimpleNamespace(name=name, arguments=arguments),
+        )
+        for call_id, name, arguments in calls
+    ]
+    msg = SimpleNamespace(content=None, tool_calls=tool_calls)
+    return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+
+def test_bank_tools_schema_and_execute() -> None:
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        tools = BankTools(bank_client)
+        assert [s["function"]["name"] for s in tools.schemas] == ["get_client"]
+
+        result = tools.execute("get_client", {"client_id": "2000000020"})
+
+    assert result["id"] == 2000000020
+    assert result["unp"] == "791006979"
+
+
+def test_bank_tools_execute_validates_name_and_arguments() -> None:
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        tools = BankTools(bank_client)
+
+        with pytest.raises(ToolArgumentError):
+            tools.execute("unknown", {})
+        with pytest.raises(ToolArgumentError):
+            tools.execute("get_client", ["not-a-dict"])  # type: ignore[arg-type]
+        with pytest.raises(ToolArgumentError):
+            tools.execute("get_client", {"client_id": True})
+        with pytest.raises(ToolArgumentError):
+            tools.execute("get_client", {"client_id": 1.5})
+        with pytest.raises(ToolArgumentError):
+            tools.execute("get_client", {"client_id": 2000000020, "extra": 1})
+
+
+def test_agent_executes_tool_call_writes_jsonl_and_continues_history(tmp_path: Path) -> None:
+    log_path = tmp_path / "audit.jsonl"
+    llm = FakeOpenAI(
+        [
+            llm_tool_calls(("call_1", "get_client", '{"client_id": 2000000020}')),
+            llm_text("Клиент ИП Васин А.С., УНП 791006979."),
+            llm_text("Счетов: 1."),
+        ]
+    )
+    audit = AuditLogger(log_path)
+    initial_history: list[dict[str, Any]] = []
+
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        agent = Agent(llm, "qwen2.5:7b", BankTools(bank_client), audit)  # type: ignore[arg-type]
+        reply, history_after_first = agent.chat("Кто клиент 2000000020?", initial_history)
+        second_reply, history_after_second = agent.chat("Сколько счетов?", history_after_first)
+
+    assert "791006979" in reply
+    assert second_reply == "Счетов: 1."
+    assert initial_history == []
+    assert [m["role"] for m in history_after_first] == ["user", "assistant", "tool", "assistant"]
+    assert [m["role"] for m in history_after_second] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert history_after_first[2]["tool_call_id"] == "call_1"
+    assert llm.requests[0]["temperature"] == 0.0
+    assert [e["event"] for e in audit.events] == ["tool_call", "api_response"]
+
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert json.loads(lines[1])["result"]["id"] == 2000000020
+
+
+def test_agent_executes_multiple_tool_calls_and_normalizes_none_arguments(tmp_path: Path) -> None:
+    llm = FakeOpenAI(
+        [
+            llm_tool_calls(
+                ("c1", "get_client", None),
+                ("c2", "get_client", ""),
+                ("c3", "get_client", '{"client_id": 2000000020}'),
+            ),
+            llm_text("Готово."),
+        ]
+    )
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        agent = Agent(llm, "qwen2.5:7b", BankTools(bank_client), audit)  # type: ignore[arg-type]
+        reply, history = agent.chat("Проверь")
+
+    assert reply == "Готово."
+    sent_tool_calls = llm.requests[1]["messages"][2]["tool_calls"]
+    assert sent_tool_calls[0]["function"]["arguments"] == "{}"
+    assert sent_tool_calls[1]["function"]["arguments"] == "{}"
+    assert [m["role"] for m in history] == ["user", "assistant", "tool", "tool", "tool", "assistant"]
+    assert [e["event"] for e in audit.events] == [
+        "tool_call",
+        "tool_error",
+        "tool_call",
+        "tool_error",
+        "tool_call",
+        "api_response",
+    ]
+
+
+def test_agent_logs_bank_api_error_with_idempotency_key(tmp_path: Path) -> None:
+    class FailingTools(BankTools):
+        def execute(self, name: str, args: dict[str, Any]) -> Any:
+            raise BankApiException(
+                BankApiError(status=503, error="ConnectionError", message="нет связи"),
+                request_id="req-123",
+                idempotency_key="idem-456",
+            )
+
+    llm = FakeOpenAI(
+        [
+            llm_tool_calls(("call_err", "get_client", '{"client_id": 999}')),
+            llm_text("Банк временно недоступен."),
+        ]
+    )
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        agent = Agent(llm, "qwen2.5:7b", FailingTools(bank_client), audit)  # type: ignore[arg-type]
+        reply, updated_history = agent.chat("Проверь клиента 999")
+
+    assert "недоступен" in reply
+    assert [e["event"] for e in audit.events] == ["tool_call", "api_error"]
+    assert audit.events[1]["request_id"] == "req-123"
+    assert audit.events[1]["idempotency_key"] == "idem-456"
+    tool_payload = json.loads(updated_history[2]["content"])
+    assert tool_payload["idempotency_key"] == "idem-456"
+
+
+@pytest.mark.parametrize(
+    "raw_args",
+    ["{broken", "null", "[1, 2]", '{"client_id": "abc"}'],
+)
+def test_agent_handles_bad_tool_args_and_allows_retry(tmp_path: Path, raw_args: str) -> None:
+    llm = FakeOpenAI(
+        [
+            llm_tool_calls(("call_bad", "get_client", raw_args)),
+            llm_tool_calls(("call_ok", "get_client", '{"client_id": 2000000020}')),
+            llm_text("Готово."),
+        ]
+    )
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        agent = Agent(llm, "qwen2.5:7b", BankTools(bank_client), audit)  # type: ignore[arg-type]
+        reply, _ = agent.chat("Дай клиента")
+
+    assert reply == "Готово."
+    assert any(e["event"] == "tool_error" for e in audit.events)
+    assert audit.events[-1]["event"] == "api_response"
+
+
+def test_agent_does_not_mask_internal_tool_bug(tmp_path: Path) -> None:
+    class BuggyTools(BankTools):
+        def execute(self, name: str, args: dict[str, Any]) -> Any:
+            raise KeyError("internal_bug")
+
+    llm = FakeOpenAI([llm_tool_calls(("c1", "get_client", '{"client_id": 2000000020}'))])
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        agent = Agent(llm, "qwen2.5:7b", BuggyTools(bank_client), audit)  # type: ignore[arg-type]
+        with pytest.raises(KeyError, match="internal_bug"):
+            agent.chat("Дай клиента")
+
+
+def test_agent_wraps_llm_failure_and_empty_choices_in_audit(tmp_path: Path) -> None:
+    req = httpx.Request("POST", "http://localhost:11434/v1/chat/completions")
+    llm_conn_err = FakeOpenAI([APIConnectionError(request=req)])
+    llm_empty = FakeOpenAI([SimpleNamespace(choices=[])])
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        tools = BankTools(bank_client)
+        with pytest.raises(AgentLlmError):
+            Agent(llm_conn_err, "qwen2.5:7b", tools, audit).chat("Привет")  # type: ignore[arg-type]
+        with pytest.raises(AgentLlmError):
+            Agent(llm_empty, "qwen2.5:7b", tools, audit).chat("Привет")  # type: ignore[arg-type]
+
+    assert [e["event"] for e in audit.events] == ["llm_error", "llm_error"]
+
+
+def test_agent_validates_max_steps_and_stops_loop(tmp_path: Path) -> None:
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        tools = BankTools(bank_client)
+        with pytest.raises(ValueError):
+            Agent(FakeOpenAI([]), "qwen2.5:7b", tools, audit, max_steps=0)  # type: ignore[arg-type]
+
+        llm = FakeOpenAI(
+            [
+                llm_tool_calls(("c1", "get_client", '{"client_id": 2000000020}')),
+                llm_tool_calls(("c2", "get_client", '{"client_id": 2000000020}')),
+            ]
+        )
+        reply, _ = Agent(llm, "qwen2.5:7b", tools, audit, max_steps=2).chat("Зациклись")  # type: ignore[arg-type]
+
+    assert "допустимое число шагов" in reply

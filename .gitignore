@@ -18,3 +18,9 @@ wheels/
 *.swp
 *.swo
 /.DS_Store
+
+# Environment and logs
+.env
+.env.*
+!.env.example
+logs/
