@@ -55,3 +55,15 @@ def test_settings_reads_env_and_masks_secrets(monkeypatch: pytest.MonkeyPatch) -
 def test_settings_rejects_invalid_values(overrides: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, **overrides)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("", None), ("  ", None), ("NONE", "none"), ("high", "high")])
+def test_llm_reasoning_effort_parsing(
+    monkeypatch: pytest.MonkeyPatch, raw: str, expected: str | None
+) -> None:
+    monkeypatch.setenv("LLM_REASONING_EFFORT", raw)
+    assert Settings(_env_file=None).llm_reasoning_effort == expected  # type: ignore[call-arg]
+
+
+def test_llm_reasoning_effort_defaults_to_none_string() -> None:
+    assert Settings(_env_file=None).llm_reasoning_effort == "none"  # type: ignore[call-arg]

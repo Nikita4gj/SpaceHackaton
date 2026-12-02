@@ -149,7 +149,10 @@ class BankTools:
             ),
             _ToolSpec(
                 name="find_counterparty",
-                description="Найти контрагента клиента по названию или УНП (в т.ч. частичному).",
+                description=(
+                    "Справочник контрагентов клиента: без query — весь список, "
+                    "с query — поиск по названию или УНП (в т.ч. частичному)."
+                ),
                 params_model=FindCounterpartyArgs,
                 handler=self._find_counterparty,
             ),
@@ -280,6 +283,8 @@ class BankTools:
 
     def _find_counterparty(self, params: FindCounterpartyArgs) -> list[Counterparty]:
         q = params.query
+        if q is None:
+            return self._bank_client.get_counterparties(params.client_id)
         if q.isascii() and q.isdigit():
             exact = self._bank_client.get_counterparties(params.client_id, unp=q)
             if exact or len(q) >= 9:

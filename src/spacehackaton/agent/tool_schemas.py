@@ -12,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    field_validator,
     model_validator,
 )
 
@@ -106,9 +107,21 @@ class GetClientArgs(_ClientArgs):
 
 
 class FindCounterpartyArgs(_ClientArgs):
-    query: ToolNonBlankStr = Field(
-        description="Название, часть названия или УНП (или его фрагмент) контрагента."
+    query: ToolNonBlankStr | None = Field(
+        default=None,
+        description=(
+            "Название, часть названия или УНП (или его фрагмент) контрагента. "
+            "Не указывай, чтобы получить весь справочник."
+        ),
     )
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def _blank_query_means_all(cls, value: Any) -> Any:
+        # Модель на просьбу «весь список» присылает "" или " " — это не ошибка, а «без фильтра».
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
 
 class GetBalanceArgs(_ToolArgs):

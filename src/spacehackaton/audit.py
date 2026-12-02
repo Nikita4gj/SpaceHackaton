@@ -20,6 +20,13 @@ _SENSITIVE_KEYS = frozenset(
         "llm_api_key",
         "token",
         "authorization",
+        "otp_code",
+        "access_token",
+        "refresh_token",
+        "password",
+        "secret",
+        "secret_key",
+        "bearer",
     }
 )
 

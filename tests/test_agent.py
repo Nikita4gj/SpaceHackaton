@@ -10,6 +10,7 @@ import pytest
 from openai import APIConnectionError
 
 from spacehackaton.agent import Agent, AgentLlmError, BankTools, ToolArgumentError
+from spacehackaton.agent.topic_guard import OFF_TOPIC_REPLY, TopicDecision, TopicGuard
 from spacehackaton.audit import AuditLogger
 from spacehackaton.client import BankApiException, BankClient
 from spacehackaton.client.schemas import BankApiError
@@ -24,6 +25,17 @@ CLIENT_PAYLOAD: dict[str, Any] = {
     "contacts": None,
     "accounts": ["BY02BPSB30121962750139330010"],
 }
+
+
+@pytest.fixture(autouse=True)
+def _allow_all_topics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Тесты цикла агента не про фильтр тем: короткие «Проверь» не должны отсекаться.
+
+    Сам фильтр покрыт в test_topic_guard.py, подключение к агенту — ниже отдельным тестом.
+    """
+    monkeypatch.setattr(
+        TopicGuard, "check", lambda self, message, history=None: TopicDecision("bank", "test")
+    )
 
 
 def make_bank_client(handler: Any) -> BankClient:
@@ -153,14 +165,16 @@ def test_agent_executes_multiple_tool_calls_and_normalizes_none_arguments(tmp_pa
     assert sent_tool_calls[0]["function"]["arguments"] == "{}"
     assert sent_tool_calls[1]["function"]["arguments"] == "{}"
     assert [m["role"] for m in history] == ["user", "assistant", "tool", "tool", "tool", "assistant"]
+    # c1 и c2 нормализуются в одинаковый get_client({}): второй — повтор упавшего вызова,
+    # поэтому он не выполняется, а сразу получает RepeatedFailedCall.
     assert [e["event"] for e in audit.events] == [
         "tool_call",
         "tool_error",
-        "tool_call",
         "tool_error",
         "tool_call",
         "api_response",
     ]
+    assert audit.events[2]["error"] == "RepeatedFailedCall"
 
 
 def test_agent_logs_bank_api_error_with_idempotency_key(tmp_path: Path) -> None:
@@ -415,3 +429,98 @@ def test_tool_schema_uses_standard_exclusive_minimum() -> None:
         assert prop["exclusiveMinimum"] == 0
         assert "gt" not in prop
 
+
+
+def test_agent_does_not_execute_repeated_failed_call(tmp_path: Path) -> None:
+    bad_args = '{"client_id": "2.00000002e+09"}'
+    llm = FakeOpenAI(
+        [
+            llm_tool_calls(("c1", "get_client", bad_args)),
+            llm_tool_calls(("c2", "get_client", '{ "client_id" : "2.00000002e+09" }')),
+            llm_text("Не удалось получить данные клиента."),
+        ]
+    )
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        agent = Agent(llm, "m", BankTools(bank_client), audit)  # type: ignore[arg-type]
+        reply, history = agent.chat("Покажи клиента")
+
+    assert reply == "Не удалось получить данные клиента."
+    assert [e["event"] for e in audit.events] == ["tool_call", "tool_error", "tool_error"]
+    assert audit.events[2]["error"] == "RepeatedFailedCall"
+    assert json.loads(history[4]["content"])["error"] == "RepeatedFailedCall"
+
+
+def test_agent_sends_large_ints_in_past_tool_calls_as_strings(tmp_path: Path) -> None:
+    llm = FakeOpenAI(
+        [
+            llm_tool_calls(("c1", "get_client", '{"client_id": 2000000020, "extra": [7, 1000000]}')),
+            llm_text("Готово."),
+        ]
+    )
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        agent = Agent(llm, "m", BankTools(bank_client), audit)  # type: ignore[arg-type]
+        _, history = agent.chat("Покажи клиента")
+
+    sent = llm.requests[1]["messages"][2]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(sent) == {"client_id": "2000000020", "extra": [7, "1000000"]}
+    # История и аудит хранят исходные аргументы, подмена только на отправке в LLM.
+    stored = history[1]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(stored)["client_id"] == 2000000020
+
+
+def test_agent_passes_reasoning_effort_only_when_set(tmp_path: Path) -> None:
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        tools = BankTools(bank_client)
+        default_llm = FakeOpenAI([llm_text("ок")])
+        Agent(default_llm, "m", tools, audit).chat("привет")  # type: ignore[arg-type]
+        none_llm = FakeOpenAI([llm_text("ок")])
+        Agent(none_llm, "m", tools, audit, reasoning_effort="none").chat("привет")  # type: ignore[arg-type]
+
+    assert "reasoning_effort" not in default_llm.requests[0]
+    assert none_llm.requests[0]["reasoning_effort"] == "none"
+
+
+@pytest.mark.parametrize("query", [None, "", "   "])
+def test_find_counterparty_without_query_returns_whole_directory(query: str | None) -> None:
+    directory = [
+        {"counterparty_id": "CP-001", "name": "ООО Альфа", "unp": "200000101", "account": "BY02A"},
+        {"counterparty_id": "CP-002", "name": "ООО Бета", "unp": "200000102", "account": "BY02B"},
+    ]
+    seen_params: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_params.append(dict(request.url.params))
+        return httpx.Response(200, json=directory)
+
+    args: dict[str, Any] = {"client_id": 2000000020}
+    if query is not None:
+        args["query"] = query
+    with make_bank_client(handler) as bank_client:
+        result = BankTools(bank_client).execute("find_counterparty", args)
+
+    assert [cp["name"] for cp in result] == ["ООО Альфа", "ООО Бета"]
+    assert seen_params == [{}]
+
+
+def test_agent_answers_offtopic_without_llm_call(tmp_path: Path) -> None:
+    class OffTopicGuard:
+        def check(self, message: str, history: Any = None) -> TopicDecision:
+            return TopicDecision("offtopic", "тест")
+
+    llm = FakeOpenAI([])
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    with make_bank_client(lambda r: httpx.Response(200, json=CLIENT_PAYLOAD)) as bank_client:
+        agent = Agent(
+            llm, "m", BankTools(bank_client), audit, topic_guard=OffTopicGuard()  # type: ignore[arg-type]
+        )
+        reply, history = agent.chat("напиши рецепт борща")
+
+    assert reply == OFF_TOPIC_REPLY
+    assert llm.requests == []
+    assert [m["role"] for m in history] == ["user", "assistant"]
+    assert [e["event"] for e in audit.events] == ["off_topic"]

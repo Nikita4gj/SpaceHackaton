@@ -26,8 +26,9 @@ class Settings(BaseSettings):
     llm_model: str = Field(default="qwen2.5:7b", min_length=1)
     llm_timeout: float = Field(default=60.0, gt=0, allow_inf_nan=False)
     # "none" отключает рассуждения (thinking) у моделей, которые их поддерживают:
-    # на qwen3.8:27b шаг агента ускоряется с ~9-18 с до ~1-3 с при тех же вызовах
-    # инструментов. Пустое значение — параметр не передаётся, решает сервер модели.
+    # на qwen3.8:27b шаг агента ускоряется примерно вдвое при тех же вызовах инструментов
+    # (медианы 02.12.2026: 2,1 -> 0,9 с на простом запросе, 3,2 -> 1,6 с на сложном).
+    # Пустое значение — параметр не передаётся, решает сервер модели.
     llm_reasoning_effort: Literal["none", "low", "medium", "high"] | None = "none"
 
     audit_log_path: Path = Path("logs/audit_log.jsonl")
