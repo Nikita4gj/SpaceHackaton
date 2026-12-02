@@ -24,7 +24,8 @@
   min-height: 100vh;
   background-color: var(--bg-ground);
   display: grid;
-  grid-template-columns: 196px minmax(0, 1fr) 380px;
+  /* --assistant-width задаётся из App (перетаскивание левой кромки панели ассистента) */
+  grid-template-columns: 196px minmax(0, 1fr) var(--assistant-width, 380px);
   grid-template-rows: 68px minmax(0, 1fr);
   grid-template-areas:
     'header header header'
@@ -231,6 +232,51 @@
   max-height: calc(100vh - 68px);
   position: sticky;
   top: 68px;
+}
+
+/* Разделитель на левой кромке панели: зона захвата 8px, видимая линия 2px при наведении */
+.assistant-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 5;
+}
+
+.assistant-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background-color: transparent;
+  transition: background-color 120ms ease-out;
+}
+
+.assistant-resize-handle:hover::after,
+.assistant-resize-handle:focus-visible::after,
+.assistant-resize-handle.is-dragging::after {
+  background-color: var(--accent-teal-strong);
+}
+
+.assistant-resize-handle:focus-visible {
+  outline: none;
+}
+
+body:has(.assistant-resize-handle.is-dragging) {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* На узких экранах ассистент открывается поверх контента — тянуть нечего */
+@media (max-width: 1024px) {
+  .assistant-resize-handle {
+    display: none;
+  }
 }
 
 .assistant-top {

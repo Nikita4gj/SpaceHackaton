@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { RotateCcw, Send } from 'lucide-react';
 import type { ChatAction, ChatMessage, PendingDraftInfo } from '../api/client';
 import { ChatMarkdown } from './ChatMarkdown';
+import { PanelResizeHandle } from './PanelResizeHandle';
 
 const QUICK_PROMPTS = [
   'Покажи баланс счетов и последние платежи',
@@ -23,6 +24,9 @@ interface AssistantPanelProps {
   onRejectDraft: () => Promise<void>;
   onResetChat: () => Promise<void>;
   onNavigate: (path: string) => void;
+  width: number;
+  onWidthPreview: (px: number) => void;
+  onWidthCommit: (px: number) => void;
 }
 
 export function AssistantPanel({
@@ -39,6 +43,9 @@ export function AssistantPanel({
   onRejectDraft,
   onResetChat,
   onNavigate,
+  width,
+  onWidthPreview,
+  onWidthCommit,
 }: AssistantPanelProps) {
   const [input, setInput] = useState('');
 
@@ -60,6 +67,7 @@ export function AssistantPanel({
       className={`app-assistant ${mobileOpen ? 'is-mobile-open' : ''}`}
       aria-label="AI-Ассистент"
     >
+      <PanelResizeHandle width={width} onPreview={onWidthPreview} onCommit={onWidthCommit} />
       <div className="assistant-top">
         <div>
           <h2 className="section-heading">AI-Ассистент</h2>

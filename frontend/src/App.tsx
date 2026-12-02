@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type CSSProperties, type FormEvent } from 'react';
 import {
   FileText,
   LayoutGrid,
@@ -24,6 +24,7 @@ import {
   DocumentsView,
   OverviewView,
 } from './components/WorkspaceViews';
+import { useAssistantWidth } from './hooks/useAssistantWidth';
 import './styles/app.css';
 
 type NavKey = 'overview' | 'accounts' | 'documents' | 'counterparties' | 'audit';
@@ -56,6 +57,7 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [mobileChatOpen, setMobileChatOpen] = useState<boolean>(false);
+  const assistantWidth = useAssistantWidth();
   const [draftPrefillCp, setDraftPrefillCp] = useState<string>('');
   const [draftPrefillAcc, setDraftPrefillAcc] = useState<string>('');
 
@@ -300,7 +302,10 @@ export function App() {
     : `Клиент ID ${overview?.active_client_id ?? '—'}`;
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      style={{ '--assistant-width': `${assistantWidth.width}px` } as CSSProperties}
+    >
       <header className="app-header">
         <div className="app-header-left">
           <button type="button" className="app-brand" onClick={() => navigate('/')}>
@@ -558,6 +563,9 @@ export function App() {
         onRejectDraft={handleRejectPending}
         onResetChat={handleResetChat}
         onNavigate={navigate}
+        width={assistantWidth.width}
+        onWidthPreview={assistantWidth.preview}
+        onWidthCommit={assistantWidth.commit}
       />
     </div>
   );
