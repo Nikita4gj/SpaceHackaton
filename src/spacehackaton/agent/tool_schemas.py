@@ -130,6 +130,16 @@ class GetBalanceArgs(_ToolArgs):
     )
 
 
+class GetExchangeRateArgs(_ToolArgs):
+    currency: Literal["USD", "EUR", "RUB"] = Field(
+        description="Код валюты: USD, EUR или RUB."
+    )
+    date: str | None = Field(
+        default=None,
+        description="Дата YYYY-MM-DD. Не указывай для курса на сегодня.",
+    )
+
+
 class GetDocumentsArgs(_ClientArgs, _DateRangeMixin):
     doc_type: DocType | None = Field(default=None, description="Тип документа.")
     status_id: ToolPositiveInt | None = Field(
